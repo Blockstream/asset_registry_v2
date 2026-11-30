@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 import wallycore as wally
 from fastapi.testclient import TestClient
-from PIL import Image
+from PIL import Image, PngImagePlugin
 from sqlalchemy import create_engine, inspect, select, text
 from sqlalchemy.orm import load_only, sessionmaker
 
@@ -219,6 +219,94 @@ def test_new_icon_validation_enforces_objective_rules() -> None:
         )
     with pytest.raises(RegistryError, match="alpha channel"):
         decode_and_validate_new_icon(base64.b64encode(png_bytes(alpha=False)).decode())
+
+
+def test_new_icon_rejects_header_before_pixel_verification(monkeypatch) -> None:
+    wrong_size = png_bytes(size=(1, 1))
+    missing_alpha = png_bytes(alpha=False)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("invalid PNG header reached pixel verification")
+
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "verify", unexpected)
+    monkeypatch.setattr(PngImagePlugin.PngImageFile, "load", unexpected)
+    for data in (wrong_size, missing_alpha):
+        with pytest.raises(RegistryError) as error:
+            decode_and_validate_new_icon(base64.b64encode(data).decode())
+        assert error.value.error == "invalid_icon"
+
+
+def test_pillow_pixel_limit_returns_invalid_icon(monkeypatch) -> None:
+    data = png_bytes(size=(3, 3))
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 1)
+    with pytest.raises(RegistryError) as error:
+        decode_and_validate_new_icon(base64.b64encode(data).decode())
+    assert error.value.error == "invalid_icon"
+
+
+def test_malformed_png_without_ihdr_or_idat_returns_invalid_icon() -> None:
+    import struct
+    import zlib
+
+    def chunk(cid: bytes, payload: bytes) -> bytes:
+        crc = zlib.crc32(cid + payload) & 0xFFFFFFFF
+        return struct.pack(">I", len(payload)) + cid + payload + struct.pack(">I", crc)
+
+    magic = b"\x89PNG\r\n\x1a\n"
+    ihdr_500_rgba = chunk(b"IHDR", struct.pack(">IIBBBBB", 500, 500, 8, 6, 0, 0, 0))
+    iend = chunk(b"IEND", b"")
+    missing_ihdr = magic + iend
+    missing_idat = magic + ihdr_500_rgba + iend
+    for data in (missing_ihdr, missing_idat):
+        with pytest.raises(RegistryError) as error:
+            decode_and_validate_new_icon(base64.b64encode(data).decode())
+        assert error.value.error == "invalid_icon"
+
+
+def test_icon_proposal_checks_signature_before_nonce_conflict(
+    session_factory, registered_asset
+) -> None:
+    data = png_bytes()
+    with session_factory() as session:
+        submit_proposal(session, data, nonce="nonce-reused-unauth")
+        conflicting = proposal_action(
+            session, png_bytes(color=(0, 255, 0, 255)), nonce="nonce-reused-unauth"
+        )
+        with pytest.raises(RegistryError) as error:
+            submit_icon_proposal(
+                session,
+                asset_id=ASSET_ID,
+                action=ProposeIconAction.model_validate(conflicting),
+                icon="invalid base64",
+                signature=sign(conflicting, LIMITED_ADMIN_PRIVATE_KEY),
+                now=NOW,
+            )
+        assert error.value.error == "invalid_signature"
+
+
+@pytest.mark.parametrize("admin", [False, True])
+def test_icon_upload_checks_signature_before_decoding(
+    session_factory, registered_asset, admin
+) -> None:
+    with session_factory() as session:
+        if admin:
+            action = admin_action("set_icon", "00" * 32, "nonce-invalid-signature")
+            upload = set_admin_asset_icon
+            model = SetIconAction
+        else:
+            action = proposal_action(session, b"")
+            upload = submit_icon_proposal
+            model = ProposeIconAction
+        with pytest.raises(RegistryError) as error:
+            upload(
+                session,
+                asset_id=ASSET_ID,
+                action=model.model_validate(action),
+                icon="invalid base64",
+                signature=sign(action, LIMITED_ADMIN_PRIVATE_KEY),
+                now=NOW,
+            )
+        assert error.value.error == "invalid_signature"
 
 
 def test_legacy_responses_preserve_contract_icon_without_embedding_approved_icon(
