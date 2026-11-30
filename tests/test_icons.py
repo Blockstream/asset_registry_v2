@@ -1074,23 +1074,12 @@ def test_deregister_obsoletes_all_proposals_and_clears_active_icon(
 
 
 def test_legacy_deregister_also_obsoletes_icon_history(
-    session_factory, registered_asset
+    session_factory,
 ) -> None:
     image_data = png_bytes()
     with session_factory() as session:
-        proposal = submit_proposal(session, image_data)
-        approval = admin_action(
-            "approve_icon",
-            proposal.proposal.icon_hash,
-            "nonce-approve-before-legacy-delete",
-        )
-        decide_icon_proposal(
-            session,
-            asset_id=ASSET_ID,
-            payload=canonical_json(approval).encode(),
-            signature=sign(approval, ADMIN_PRIVATE_KEY),
-            now=NOW,
-        )
+        register_legacy_asset(session, legacy_registration_request_with_contract_icon())
+        import_legacy_icons(session, {ASSET_ID: base64.b64encode(image_data).decode()})
         message_hash = _bitcoin_signed_message_hash(f"remove {ASSET_ID} from registry")
         deletion_signature = base64.b64encode(
             wally.ec_sig_from_bytes(

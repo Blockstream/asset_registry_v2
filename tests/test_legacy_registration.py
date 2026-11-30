@@ -7,12 +7,15 @@ import wallycore as wally
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 
+from registry_api.api import legacy as legacy_api
+from registry_api.audit import get_asset_audit_log, search_audit_log
 from registry_api.canonical_json import contract_hash
 from registry_api.errors import RegistryError
-from registry_api.legacy_assets import deregister_legacy_asset, get_legacy_asset, list_legacy_assets, list_legacy_assets_json_bytes
+from registry_api.legacy_assets import LegacyAlreadyDeregisteredError, deregister_legacy_asset, get_legacy_asset, list_legacy_assets, list_legacy_assets_json_bytes
 from registry_api.migration import migrate_legacy_asset_to_v2
 from registry_api.registration import register_legacy_asset
-from registry_api.schemas import LegacyAssetRequest, RegisterAssetRequest
+from registry_api.schemas import LegacyAssetRequest, LegacyDeletionRequest, RegisterAssetRequest
+from registry_api.settings import Settings
 from registry_api.signatures import _bitcoin_signed_message_hash
 from registry_api.v2_assets import get_v2_asset, register_v2_asset
 
@@ -373,6 +376,10 @@ def test_legacy_deregistration_marks_asset_inactive_and_inserts_action(session_f
             {"asset_id": ASSET_ID},
         ).scalar_one()
 
+        for audit in (search_audit_log(session, operation="legacy_deregister"), get_asset_audit_log(session, asset_id=ASSET_ID)):
+            assert audit.items[-1].signature is None
+            assert audit.items[-1].verified_pubkey == SIGNING_PUBKEY
+
     assert row["status"] == "deregistered"
     assert row["operation"] == "legacy_deregister"
     assert row["verified_pubkey"] == SIGNING_PUBKEY
@@ -412,6 +419,8 @@ def test_legacy_allows_reregistration_after_deregistration(session_factory) -> N
     assert response["contract"]["ticker"] == "LEGACY2"
 
     with session_factory() as session:
+        with pytest.raises(RegistryError, match="authorization already used"):
+            deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
         asset = get_legacy_asset(session, ASSET_ID)
         listing = list_legacy_assets(session)
         listing_json = json.loads(list_legacy_assets_json_bytes(session))
@@ -426,13 +435,114 @@ def test_legacy_allows_reregistration_after_deregistration(session_factory) -> N
     assert rows == ["deregistered", "active"]
 
 
-def test_legacy_deregistration_rejects_invalid_signature(session_factory) -> None:
+def test_legacy_reregistered_tickerless_asset_explains_deregistration_limit(
+    session_factory,
+) -> None:
+    with session_factory() as session:
+        register_legacy_asset(
+            session, legacy_request(pubkey=SIGNING_PUBKEY, ticker=None)
+        )
+        deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
+        register_legacy_asset(
+            session, legacy_request(pubkey=SIGNING_PUBKEY, ticker=None)
+        )
+        with pytest.raises(
+            RegistryError,
+            match="tickerless registration cannot be migrated or deregistered",
+        ):
+            deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
+
+
+def test_legacy_delete_already_deregistered_checks_signature_and_blocks_shadow_replay(
+    session_factory,
+    monkeypatch,
+) -> None:
+    monkeypatch.setattr(
+        legacy_api,
+        "ensure_legacy_deregistration_written",
+        lambda *args: pytest.fail("used deletion authorization was forwarded"),
+    )
+
+    with session_factory() as session:
+        register_legacy_asset(session, legacy_request(pubkey=SIGNING_PUBKEY))
+        deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
+        with pytest.raises(RegistryError) as bad_sig:
+            deregister_legacy_asset(
+                session, ASSET_ID, base64.b64encode(b"0" * 64).decode()
+            )
+        assert bad_sig.value.error == "invalid_signature"
+        with pytest.raises(
+            RegistryError, match="authorization already used"
+        ) as retry_err:
+            legacy_api.delete_asset_legacy_root(
+                ASSET_ID,
+                LegacyDeletionRequest(signature=deletion_signature(ASSET_ID)),
+                db=session,
+                settings=Settings(legacy_shadow_write=True),
+            )
+        assert retry_err.value.error == "asset_conflict"
+        assert retry_err.value.status_code == 409
+
+
+@pytest.mark.parametrize("same_created_at", [False, True])
+def test_legacy_delete_uses_latest_registration_even_after_backfill(
+    session_factory, same_created_at
+):
+    with session_factory() as session:
+        # Historical inactive registrations can lack a local delete action.
+        for pubkey in (PUBKEY, SIGNING_PUBKEY):
+            register_legacy_asset(session, legacy_request(pubkey=pubkey))
+            session.execute(
+                text(
+                    "update assets set status = 'deregistered' where asset_id = :id and status = 'active'"
+                ),
+                {"id": ASSET_ID},
+            )
+            session.commit()
+
+        if same_created_at:
+            session.execute(
+                text(
+                    "update assets set created_at = current_timestamp where asset_id = :id"
+                ),
+                {"id": ASSET_ID},
+            )
+        session.execute(
+            text(
+                "update assets set updated_at = current_timestamp where asset_id = :id and current_issuer_pubkey = :older_key"
+            ),
+            {"id": ASSET_ID, "older_key": PUBKEY},
+        )
+        with pytest.raises(LegacyAlreadyDeregisteredError):
+            deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
+
+
+@pytest.mark.parametrize("migrated", [False, True])
+def test_legacy_delete_requires_unmigrated_v0(session_factory, migrated) -> None:
+    with session_factory() as session:
+        if migrated:
+            register_legacy_asset(session, legacy_request(pubkey=SIGNING_PUBKEY))
+            migrate_legacy_asset_to_v2(session, ASSET_ID)
+        else:
+            register_v2_asset(
+                session, v2_request(asset_id=ASSET_ID, pubkey=SIGNING_PUBKEY)
+            )
+        with pytest.raises(RegistryError, match="signed v2 issuer action"):
+            deregister_legacy_asset(session, ASSET_ID, deletion_signature(ASSET_ID))
+        assert get_legacy_asset(session, ASSET_ID)["asset_id"] == ASSET_ID
+
+
+def test_legacy_deregistration_rejects_invalid_signature(
+    session_factory, without_write_locks
+) -> None:
     with session_factory() as session:
         register_legacy_asset(session, legacy_request(pubkey=SIGNING_PUBKEY))
 
-    with pytest.raises(RegistryError) as exc_info:
+    with without_write_locks(), pytest.raises(RegistryError) as exc_info:
         with session_factory() as session:
-            deregister_legacy_asset(session, ASSET_ID, base64.b64encode(b"0" * 64).decode())
+            deregister_legacy_asset(
+                session, ASSET_ID, base64.b64encode(b"0" * 64).decode()
+            )
 
     assert exc_info.value.error == "invalid_signature"
 

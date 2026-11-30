@@ -61,7 +61,7 @@ Icon proposal review status (`pending`, `rejected`, or `approved`) is independen
 
 Accepted state changes are append-only. Asset and admin lifecycle actions share a global PostgreSQL audit sequence so the global audit endpoint can produce one deterministic order.
 
-Audit entries keep registry-observed metadata—such as `audit_id`, server receive time, actor identity, and verified key—outside the signed action. The original action and its signature remain available for verification. Asset audit projects asset-scoped actions; global audit merges asset and admin lifecycle actions.
+Audit entries keep registry-observed metadata—such as `audit_id`, server receive time, actor identity, and verified key—outside the signed action. Public audit entries include the original action and its signature, except that legacy deletion signatures are redacted. Asset audit projects asset-scoped actions; global audit merges asset and admin lifecycle actions.
 
 ## Chain and Domain Verification
 
@@ -74,6 +74,14 @@ Domain verification is an acceptance-time registry check, not a durable independ
 External verification failures are kept distinct from invalid submitted proofs so operators and clients can distinguish dependency outages from rejected registrations.
 
 ## Legacy Compatibility
+
+A legacy deletion signature authorizes one local deregistration per blockchain asset ID and issuer key across all registrations. Reusing that authorization returns `409 asset_conflict`, including after re-registration with the same key. An issuer with a re-registered asset that has a ticker can request migration and then submit a signed v2 deregistration. A tickerless registration cannot migrate, so it stays active after the authorization is spent. Admin delisting changes its visibility annotation only.
+
+The legacy delete endpoint returns 403 for an active native or migrated v2 asset. Use a signed v2 deregistration for either.
+
+With shadow writes enabled, a successful local legacy delete is forwarded once. Invalid signatures, forbidden deletes, and consumed authorizations stop locally. A known inactive registration returns 409 locally. Forwarding is still possible for a missing local asset, or for an inactive legacy registration when the signature verifies and local history has no matching deletion. A delete handled only by the upstream registry leaves no local consumption record for a future registration.
+
+During shadow operation, the registry operator must reconcile an upstream listing if the first forwarded delete fails or a v2 action deregisters an asset that is also listed upstream. Before deploying audit redaction, the release owner should inventory the asset IDs and issuer keys from prior local `legacy_deregister` actions and coordinate mitigation with the legacy registry operator. Previously published signatures remain valid against the legacy registry.
 
 Legacy contract fields that are not first-class v2 columns are retained in `contract_extra_fields`, allowing migrated records to reconstruct their original contract without allowing arbitrary fields in native v2 contracts.
 

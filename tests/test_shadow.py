@@ -3,6 +3,7 @@ from fastapi import Response
 
 from registry_api.api import legacy as legacy_api
 from registry_api.errors import ErrorCode, RegistryError
+from registry_api.legacy_assets import LegacyAlreadyDeregisteredError
 from registry_api.schemas import LegacyAssetRequest, LegacyDeletionRequest
 from registry_api.settings import Settings
 from registry_api.shadow import (
@@ -286,3 +287,78 @@ def test_legacy_delete_local_failure_is_swallowed_when_shadow_write_is_enabled(
     assert response.status_code == 200
     assert response.body == b"Asset deleted"
     assert shadow_calls == [legacy_request().asset_id]
+
+
+def test_legacy_delete_verified_unused_authorization_can_reach_shadow(
+    monkeypatch,
+) -> None:
+    shadow_calls = []
+
+    def local_delete(*args, **kwargs) -> str:
+        raise LegacyAlreadyDeregisteredError(
+            ErrorCode.ASSET_CONFLICT, "asset is already deregistered", status_code=409
+        )
+
+    def shadow_delete(
+        settings: Settings, asset_id: str, request: LegacyDeletionRequest
+    ) -> ShadowOutcome:
+        shadow_calls.append(asset_id)
+        return ShadowOutcome("legacy_delete_succeeded", 200, "Asset deleted")
+
+    monkeypatch.setattr(legacy_api, "deregister_legacy_asset", local_delete)
+    monkeypatch.setattr(
+        legacy_api, "ensure_legacy_deregistration_written", shadow_delete
+    )
+
+    response = legacy_api.delete_asset_legacy_root(
+        legacy_request().asset_id,
+        legacy_deletion_request(),
+        db=object(),
+        settings=Settings(
+            legacy_shadow_write=True, legacy_base_url="https://legacy.example.com"
+        ),
+    )
+
+    assert response.status_code == 200
+    assert response.body == b"Asset deleted"
+    assert shadow_calls == [legacy_request().asset_id]
+
+
+def test_legacy_delete_active_conflict_or_forbidden_is_not_shadow_forwarded(
+    monkeypatch,
+) -> None:
+    shadow_calls = []
+
+    def shadow_delete(
+        settings: Settings, asset_id: str, request: LegacyDeletionRequest
+    ) -> ShadowOutcome:
+        shadow_calls.append(asset_id)
+        return ShadowOutcome("legacy_delete_succeeded", 200, "Asset deleted")
+
+    monkeypatch.setattr(
+        legacy_api, "ensure_legacy_deregistration_written", shadow_delete
+    )
+
+    for error in (
+        RegistryError(ErrorCode.ASSET_CONFLICT, "already used", status_code=409),
+        RegistryError(ErrorCode.FORBIDDEN, "use v2", status_code=403),
+    ):
+        monkeypatch.setattr(
+            legacy_api, "deregister_legacy_asset", lambda *a, _e=error, **kw: (_ for _ in ()).throw(_e)
+        )
+        try:
+            legacy_api.delete_asset_legacy_root(
+                legacy_request().asset_id,
+                legacy_deletion_request(),
+                db=object(),
+                settings=Settings(
+                    legacy_shadow_write=True,
+                    legacy_base_url="https://legacy.example.com",
+                ),
+            )
+        except RegistryError as exc:
+            assert exc is error
+        else:
+            raise AssertionError("expected RegistryError")
+
+    assert shadow_calls == []
