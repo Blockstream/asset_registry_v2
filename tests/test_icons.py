@@ -286,7 +286,7 @@ def test_icon_proposal_checks_signature_before_nonce_conflict(
 
 @pytest.mark.parametrize("admin", [False, True])
 def test_icon_upload_checks_signature_before_decoding(
-    session_factory, registered_asset, admin
+    session_factory, registered_asset, admin, without_write_locks
 ) -> None:
     with session_factory() as session:
         if admin:
@@ -297,7 +297,7 @@ def test_icon_upload_checks_signature_before_decoding(
             action = proposal_action(session, b"")
             upload = submit_icon_proposal
             model = ProposeIconAction
-        with pytest.raises(RegistryError) as error:
+        with without_write_locks(), pytest.raises(RegistryError) as error:
             upload(
                 session,
                 asset_id=ASSET_ID,
@@ -803,6 +803,49 @@ def test_submit_search_approve_publish_and_reject_duplicate(
                 now=NOW,
             )
         assert duplicate_error.value.error == "icon_proposal_already_decided"
+
+
+def test_icon_proposal_waits_for_issuer_rotation(
+    session_factory, registered_asset, overlapping_writes
+) -> None:
+    data = png_bytes()
+    with session_factory() as session:
+        proposal = proposal_action(session, data)
+    rotation = {
+        "signing_context": "liquid-asset-registry-action-v1",
+        "operation": "rotate_issuer_pubkey",
+        "asset_id": ASSET_ID,
+        "new_issuer_pubkey": LIMITED_ADMIN_PUBKEY,
+        "nonce": "nonce-rotate-before-icon",
+        "timestamp": iso(NOW),
+        "prev_action_hash": proposal["prev_action_hash"],
+    }
+
+    def rotate(session):
+        result = submit_issuer_action(
+            session,
+            asset_id=ASSET_ID,
+            payload=canonical_json(rotation).encode(),
+            signature=sign(rotation, ISSUER_PRIVATE_KEY),
+            now=NOW,
+        )
+        proposal["prev_action_hash"] = result.audit_entry.action_hash
+
+    def propose(session):
+        return submit_icon_proposal(
+            session,
+            asset_id=ASSET_ID,
+            action=ProposeIconAction.model_validate(proposal),
+            icon=base64.b64encode(data).decode(),
+            signature=sign(proposal, ISSUER_PRIVATE_KEY),
+            now=NOW,
+        )
+
+    with pytest.raises(RegistryError) as error:
+        overlapping_writes(rotate, propose)
+    assert error.value.error == "invalid_signature"
+    with session_factory() as session:
+        assert session.scalar(select(AssetIconProposal)) is None
 
 
 def test_hash_mismatch_includes_expected_hash(

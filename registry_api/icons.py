@@ -20,7 +20,7 @@ from sqlalchemy import Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import lock_active_asset, new_action
 from registry_api.admin import (
     _existing_admin_asset_action,
     _get_or_create_annotations,
@@ -46,6 +46,8 @@ from registry_api.issuer_actions import (
     _check_freshness,
     _ensure_prev_action_hash,
     _latest_chain_action,
+    authenticate_issuer_write,
+    raise_predecessor_conflict,
 )
 from registry_api.models import Action, Asset, AssetIconProposal, IssuerPubkeyHistory
 from registry_api.schemas import (
@@ -136,28 +138,15 @@ def submit_icon_proposal(
 ) -> IconProposalResponse:
     validate_signature_encoding(signature)
     _check_icon_asset_id(asset_id, action.asset_id)
-    asset = _active_asset_for_icon_proposal(db, action.asset_id)
     normalized_action = action.model_dump(mode="json")
-    existing = _existing_issuer_action_by_nonce(db, asset, action.nonce)
-    signing_key = asset.current_issuer_pubkey
-    # Idempotent retries after an issuer key rotation verify against the key
-    # that signed the originally accepted action.
-    if (
-        existing is not None
-        and existing.action == normalized_action
-        and existing.verified_pubkey is not None
-    ):
-        signing_key = existing.verified_pubkey
-    verify_canonical_payload_signature(
-        signing_key, signature, canonical_json_bytes(normalized_action)
+    asset, existing = authenticate_issuer_write(
+        db,
+        action.asset_id,
+        normalized_action,
+        canonical_json_bytes(normalized_action),
+        signature,
     )
     if existing is not None:
-        if existing.action != normalized_action:
-            raise RegistryError(
-                ErrorCode.NONCE_CONFLICT,
-                "nonce has already been used for a different issuer action",
-                status_code=409,
-            )
         _decode_new_icon(icon, action.icon_hash)
         return _existing_icon_proposal_response(db, asset=asset, existing=existing)
     _ensure_prev_action_hash(
@@ -199,45 +188,6 @@ def _check_icon_asset_id(asset_id: str, signed_asset_id: str) -> None:
             "URL asset_id does not match signed action asset_id",
             {"url_asset_id": asset_id, "action_asset_id": signed_asset_id},
         )
-
-
-def _active_asset_for_icon_proposal(db: Session, asset_id: str) -> Asset:
-    asset = db.scalar(
-        select(Asset).where(
-            Asset.asset_id == asset_id,
-            Asset.status == "active",
-        )
-    )
-    if asset is None:
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found",
-            {"asset_id": asset_id},
-            status_code=404,
-        )
-    if (
-        asset.contract_version == 0
-        and asset.initial_issuer_pubkey_source != "migrated_legacy_record"
-    ):
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found; legacy assets must be migrated before v2 issuer actions",
-            {"asset_id": asset_id},
-            status_code=404,
-        )
-    return asset
-
-
-def _existing_issuer_action_by_nonce(
-    db: Session, asset: Asset, nonce: str
-) -> Action | None:
-    return db.scalar(
-        select(Action).where(
-            Action.asset_uuid == asset.asset_uuid,
-            Action.actor == Actor.ISSUER,
-            Action.nonce == nonce,
-        )
-    )
 
 
 def _existing_icon_proposal_response(
@@ -302,6 +252,7 @@ def _commit_icon_proposal(
     action_row: Action,
     proposal: AssetIconProposal,
 ) -> None:
+    submitted_prev_action_hash = action_row.action["prev_action_hash"]
     try:
         db.add_all([action_row, proposal])
         db.flush()
@@ -311,6 +262,7 @@ def _commit_icon_proposal(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        raise_predecessor_conflict(db, asset, submitted_prev_action_hash, exc)
         pending = db.scalar(
             select(AssetIconProposal.icon_proposal_uuid).where(
                 AssetIconProposal.asset_uuid == asset.asset_uuid,
@@ -800,12 +752,7 @@ def _verify_icon_decision(
 
 
 def _active_asset_for_icon_decision(db: Session, asset_id: str) -> Asset:
-    asset = db.scalar(
-        select(Asset).where(
-            Asset.asset_id == asset_id,
-            Asset.status == "active",
-        )
-    )
+    asset = lock_active_asset(db, asset_id)
     if asset is None:
         raise RegistryError(
             ErrorCode.ASSET_NOT_FOUND,

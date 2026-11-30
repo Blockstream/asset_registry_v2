@@ -247,6 +247,100 @@ def test_admin_lifecycle_rejects_removing_last_root(session_factory) -> None:
     assert exc_info.value.error == "last_root_admin"
 
 
+@pytest.mark.parametrize("operation", ["remove_admin", "update_admin_permissions"])
+def test_concurrent_root_changes_preserve_last_root(
+    session_factory, overlapping_writes, operation
+):
+    with session_factory() as session:
+        bootstrap_genesis_admin(session, ROOT_PUBKEY)
+        submit_signed_admin_lifecycle(
+            session,
+            admin_lifecycle_action(
+                "add_admin",
+                "nonce-second-root",
+                admin_pubkey=ADMIN_PUBKEY,
+                friendly_name="Second root",
+                permissions=["root"],
+            ),
+        )
+
+    extra = {"permissions": []} if operation == "update_admin_permissions" else {}
+    first = admin_lifecycle_action(
+        operation, "nonce-first-root", admin_pubkey=ADMIN_PUBKEY, **extra
+    )
+    second = admin_lifecycle_action(
+        operation, "nonce-last-root", admin_pubkey=ROOT_PUBKEY, **extra
+    )
+    with pytest.raises(RegistryError) as error:
+        overlapping_writes(
+            lambda session: submit_signed_admin_lifecycle(session, first),
+            lambda session: submit_signed_admin_lifecycle(session, second),
+        )
+    assert error.value.error == "last_root_admin"
+    with session_factory() as session:
+        assert session.scalars(
+            text("""
+            select pubkey from admin_keys join admin_permissions using (admin_uuid)
+            where status = 'active' and permission = 'root'
+        """)
+        ).all() == [ROOT_PUBKEY]
+
+
+@pytest.mark.parametrize("operation", ["remove_admin", "update_admin_permissions"])
+def test_concurrent_admin_revocation_blocks_asset_action(
+    session_factory, overlapping_writes, operation
+):
+    with session_factory() as session:
+        bootstrap_genesis_admin(session, ROOT_PUBKEY)
+        register_v2_asset(session, v2_request())
+        submit_signed_admin_lifecycle(
+            session,
+            admin_lifecycle_action(
+                "add_admin",
+                "nonce-add-annotator",
+                admin_pubkey=ADMIN_PUBKEY,
+                friendly_name="Annotator",
+                permissions=["annotate_assets"],
+            ),
+        )
+
+    extra = {"permissions": []} if operation == "update_admin_permissions" else {}
+    revoke = admin_lifecycle_action(
+        operation,
+        "nonce-revoke-annotator",
+        timestamp=NOW + timedelta(seconds=1),
+        admin_pubkey=ADMIN_PUBKEY,
+        **extra,
+    )
+    annotate = {
+        **annotation_action(
+            "nonce-stale-annotate",
+            timestamp=NOW + timedelta(seconds=1),
+            changes={"featured": True},
+        ),
+        "actor_pubkey": ADMIN_PUBKEY,
+    }
+    with pytest.raises(RegistryError) as error:
+        overlapping_writes(
+            lambda session: submit_signed_admin_lifecycle(session, revoke),
+            lambda session: update_admin_annotations(
+                session,
+                asset_id=ASSET_ID,
+                payload=payload_for(annotate),
+                signature=sign_payload(annotate, ADMIN_PRIVATE_KEY),
+                now=NOW + timedelta(seconds=1),
+            ),
+        )
+    assert error.value.error == "forbidden"
+    with session_factory() as session:
+        assert (
+            session.scalar(
+                text("select count(*) from actions where nonce = 'nonce-stale-annotate'")
+            )
+            == 0
+        )
+
+
 def test_admin_action_requires_signed_actor_pubkey(session_factory) -> None:
     action = admin_lifecycle_action(
         "add_admin",

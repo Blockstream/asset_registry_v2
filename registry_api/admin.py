@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import lock_active_asset, new_action
 from registry_api.admin_actions import VerifiedAdminAction, require_admin_permission, verify_admin_asset_action
 from registry_api.constants import Actor
 from registry_api.errors import ErrorCode, RegistryError
@@ -90,7 +90,7 @@ def _apply_admin_annotations(db: Session, *, asset_id: str, verified: VerifiedAd
     except ValueError as exc:
         raise RegistryError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
 
-    asset = db.scalar(select(Asset).where(Asset.asset_id == normalized_asset_id, Asset.status == "active"))
+    asset = lock_active_asset(db, normalized_asset_id)
     if asset is None:
         raise RegistryError(ErrorCode.ASSET_NOT_FOUND, "asset not found", {"asset_id": asset_id}, status_code=404)
 
@@ -135,7 +135,7 @@ def _apply_forced_delist_state(db: Session, *, asset_id: str, verified: Verified
     except ValueError as exc:
         raise RegistryError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
 
-    asset = db.scalar(select(Asset).where(Asset.asset_id == normalized_asset_id, Asset.status == "active"))
+    asset = lock_active_asset(db, normalized_asset_id)
     if asset is None:
         raise RegistryError(ErrorCode.ASSET_NOT_FOUND, "asset not found", {"asset_id": asset_id}, status_code=404)
 

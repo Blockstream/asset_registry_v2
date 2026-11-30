@@ -1,10 +1,14 @@
 import base64
 import os
+from importlib import import_module
 from datetime import UTC, datetime, timedelta
 
 import pytest
 import wallycore as wally
+from alembic.migration import MigrationContext
+from alembic.operations import Operations
 from sqlalchemy import create_engine, text
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
 from registry_api.canonical_json import canonical_json
@@ -213,7 +217,77 @@ def test_latest_action_hash_endpoint_and_prev_hash_validation(session_factory, r
     assert exc_info.value.details["submitted_prev_action_hash"] == initial_latest.action_hash
 
 
-def test_rejects_non_canonical_payload_invalid_signature_and_stale_timestamp(session_factory, registered_asset) -> None:
+@pytest.mark.parametrize("rotate", [False, True])
+def test_waiting_issuer_write_rechecks_chain_and_signer(
+    session_factory, registered_asset, overlapping_writes, rotate
+):
+    with session_factory() as session:
+        previous = get_latest_action_hash(session, ASSET_ID).action_hash
+    waiting_action = set_custom_field_action("isin", "second", "nonce-waiting")
+    waiting_action["prev_action_hash"] = previous
+
+    def first(session):
+        if rotate:
+            action = {
+                "signing_context": "liquid-asset-registry-action-v1",
+                "asset_id": ASSET_ID,
+                "operation": "rotate_issuer_pubkey",
+                "new_issuer_pubkey": NEW_PUBKEY,
+                "nonce": "nonce-rotate",
+                "timestamp": iso(NOW),
+            }
+            rotated = submit_signed(session, action)
+            waiting_action["prev_action_hash"] = rotated.audit_entry.action_hash
+        else:
+            submit_signed(
+                session, set_custom_field_action("isin", "first", "nonce-first")
+            )
+
+    with pytest.raises(RegistryError) as error:
+        overlapping_writes(
+            first, lambda session: submit_signed(session, waiting_action)
+        )
+    assert error.value.error == (
+        "invalid_signature" if rotate else "prev_action_hash_mismatch"
+    )
+    with session_factory() as session:
+        assert (
+            session.scalar(
+                text("select count(*) from actions where nonce = 'nonce-waiting'")
+            )
+            == 0
+        )
+
+
+def test_predecessor_index_preserves_existing_forks(session_factory, registered_asset):
+    migration = import_module("migrations.versions.0019_issuer_predecessor")
+    with session_factory() as session:
+        successor = text("""
+            insert into actions (asset_uuid, asset_chain_id, actor, operation, action, action_hash)
+            select asset_uuid, asset_id, 'issuer', 'set_custom_field',
+                   jsonb_build_object('prev_action_hash', repeat('0', 64)), :hash
+            from assets where asset_id = :asset_id
+        """)
+        with Operations.context(MigrationContext.configure(session.connection())):
+            migration.downgrade()
+            for digit in ("1", "2"):
+                session.execute(successor, {"hash": digit * 64, "asset_id": ASSET_ID})
+            migration.upgrade()
+
+        assert (
+            session.scalar(
+                text("select count(*) from actions where action ? 'prev_action_hash'")
+            )
+            == 2
+        )
+        with pytest.raises(IntegrityError) as error, session.begin_nested():
+            session.execute(successor, {"hash": "3" * 64, "asset_id": ASSET_ID})
+        assert (
+            error.value.orig.diag.constraint_name == "actions_issuer_predecessor_uidx"
+        )
+
+
+def test_rejects_non_canonical_payload_invalid_signature_and_stale_timestamp(session_factory, registered_asset, without_write_locks) -> None:
     action = set_custom_field_action("isin", "bond", "nonce-bad")
     non_canonical_payload = b'{"signing_context":"liquid-asset-registry-action-v1", "asset_id":"' + ASSET_ID.encode() + b'"}'
     with pytest.raises(RegistryError) as exc_info:
@@ -224,7 +298,8 @@ def test_rejects_non_canonical_payload_invalid_signature_and_stale_timestamp(ses
     with pytest.raises(RegistryError) as exc_info:
         with session_factory() as session:
             add_prev_action_hash(session, action)
-            submit_issuer_action(session, asset_id=ASSET_ID, payload=payload_for(action), signature=sign_payload(action, NEW_PRIVATE_KEY), now=NOW)
+            with without_write_locks():
+                submit_issuer_action(session, asset_id=ASSET_ID, payload=payload_for(action), signature=sign_payload(action, NEW_PRIVATE_KEY), now=NOW)
     assert exc_info.value.error == "invalid_signature"
 
     stale = set_custom_field_action("isin", "bond", "nonce-stale", timestamp=NOW - timedelta(minutes=6))
@@ -310,6 +385,11 @@ def test_rotate_issuer_pubkey_closes_old_key_and_requires_new_key_for_future_act
 
     with session_factory() as session:
         rotated = submit_signed(session, rotation)
+
+        retry = submit_signed(session, rotation)
+        assert retry.status == "idempotent_retry"
+        with pytest.raises(RegistryError, match="signature verification failed"):
+            submit_signed(session, rotation, private_key=NEW_PRIVATE_KEY)
 
     assert rotated.asset.current_issuer_pubkey == NEW_PUBKEY
     assert [entry.pubkey for entry in rotated.asset.issuer_pubkey_history] == [PUBKEY, NEW_PUBKEY]

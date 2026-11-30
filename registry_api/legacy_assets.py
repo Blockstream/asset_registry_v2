@@ -1,9 +1,9 @@
 from typing import Any
 
-from sqlalchemy import Select, select
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import active_asset_query, lock_active_asset, new_action
 from registry_api.constants import Actor, Operation
 from registry_api.errors import ErrorCode, RegistryError
 from registry_api.legacy_response import legacy_response_from_asset
@@ -21,7 +21,7 @@ class LegacyAlreadyDeregisteredError(RegistryError):
 
 
 def get_legacy_asset(db: Session, asset_id: str) -> dict[str, Any]:
-    asset = db.scalar(_active_asset_query(asset_id))
+    asset = db.scalar(active_asset_query(asset_id))
     if asset is None:
         raise RegistryError(
             ErrorCode.ASSET_NOT_FOUND,
@@ -60,7 +60,7 @@ def _active_assets(db: Session) -> list[Asset]:
 
 def deregister_legacy_asset(db: Session, asset_id: str, signature: str) -> str:
     normalized_asset_id = normalize_asset_id(asset_id)
-    asset = db.scalar(_active_asset_query(normalized_asset_id))
+    asset = db.scalar(active_asset_query(normalized_asset_id))
     if asset is None:
         registration_sequence = (
             select(Action.audit_sequence)
@@ -93,7 +93,7 @@ def deregister_legacy_asset(db: Session, asset_id: str, signature: str) -> str:
     signing_key = asset.current_issuer_pubkey
     verify_legacy_deletion_signature(signing_key, signature, normalized_asset_id)
     if asset.status == "active":
-        asset = db.scalar(_active_asset_query(normalized_asset_id).with_for_update())
+        asset = lock_active_asset(db, normalized_asset_id)
         if asset is None:
             raise RegistryError(
                 ErrorCode.ASSET_CONFLICT,
@@ -172,14 +172,6 @@ def _require_legacy_delete_allowed(asset: Asset) -> None:
         ErrorCode.FORBIDDEN,
         "use a signed v2 issuer action to deregister this asset",
         status_code=403,
-    )
-
-
-def _active_asset_query(asset_id: str) -> Select[tuple[Asset]]:
-    return (
-        select(Asset)
-        .where(Asset.asset_id == asset_id, Asset.status == "active")
-        .execution_options(populate_existing=True)
     )
 
 

@@ -3,9 +3,9 @@ from datetime import UTC, datetime, timedelta
 
 import wallycore as wally
 from pydantic import TypeAdapter, ValidationError
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload
 
 from registry_api.canonical_json import require_canonical_json
 from registry_api.constants import ADMIN_LIFECYCLE_OPERATIONS, Actor
@@ -187,10 +187,13 @@ def require_admin_permission(actor: AdminKey, permission: str) -> None:
 
 def get_active_admin(db: Session, pubkey: str) -> AdminKey:
     actor = db.scalar(
-        select(AdminKey).where(
+        select(AdminKey)
+        .options(selectinload(AdminKey.permissions))
+        .where(
             AdminKey.pubkey == pubkey,
             AdminKey.status == "active",
         )
+        .execution_options(populate_existing=True)
     )
     if actor is None:
         raise RegistryError(
@@ -230,6 +233,16 @@ def _verify_admin_action(
         payload,
         failure_message="admin action signature verification failed",
     )
+    actor = get_active_admin(db, actor_pubkey)
+    if action.operation in ADMIN_LIFECYCLE_OPERATIONS:
+        # Lifecycle writes serialize against each other and against asset-scoped
+        # admin writes so removals and permission revocations take effect before
+        # any subsequent admin write commits.
+        db.execute(text("LOCK TABLE admin_keys IN SHARE ROW EXCLUSIVE MODE"))
+    else:
+        # Asset-scoped admin writes run concurrently with each other (SHARE)
+        # while waiting for in-flight admin lifecycle changes (SHARE ROW EXCLUSIVE).
+        db.execute(text("LOCK TABLE admin_keys IN SHARE MODE"))
     actor = get_active_admin(db, actor_pubkey)
     if _existing_scoped_admin_action(db, actor, actor_pubkey, action) is None:
         _check_admin_freshness(
@@ -322,9 +335,7 @@ def _apply_lifecycle_action(
 
 def _reject_no_op_lifecycle_action(db: Session, action: AdminLifecycleAction) -> None:
     if isinstance(action, AddAdminAction):
-        target = db.scalar(
-            select(AdminKey).where(AdminKey.pubkey == action.admin_pubkey)
-        )
+        target = _admin_by_pubkey(db, action.admin_pubkey)
         if target is not None and target.status != "removed":
             raise _admin_conflict(action.admin_pubkey)
         return
@@ -346,9 +357,7 @@ def _reject_no_op_lifecycle_action(db: Session, action: AdminLifecycleAction) ->
             )
         return
     if isinstance(action, RemoveAdminAction):
-        target = db.scalar(
-            select(AdminKey).where(AdminKey.pubkey == action.admin_pubkey)
-        )
+        target = _admin_by_pubkey(db, action.admin_pubkey)
         if target is None or target.status == "removed":
             raise RegistryError(
                 ErrorCode.NO_OP_ACTION, "action would not change registry state"
@@ -359,7 +368,7 @@ def _apply_add_admin(
     db: Session, actor: AdminKey, action: AddAdminAction, row: AdminAction
 ) -> None:
     _require_management_permission(actor, action.permissions)
-    target = db.scalar(select(AdminKey).where(AdminKey.pubkey == action.admin_pubkey))
+    target = _admin_by_pubkey(db, action.admin_pubkey)
     if target is not None and target.status != "removed":
         raise _admin_conflict(action.admin_pubkey)
     if target is None:
@@ -423,8 +432,17 @@ def _replace_permissions(db: Session, admin: AdminKey, permissions: list[str]) -
         db.add(AdminPermission(admin_uuid=admin.admin_uuid, permission=permission))
 
 
+def _admin_by_pubkey(db: Session, pubkey: str) -> AdminKey | None:
+    return db.scalar(
+        select(AdminKey)
+        .options(selectinload(AdminKey.permissions))
+        .where(AdminKey.pubkey == pubkey)
+        .execution_options(populate_existing=True)
+    )
+
+
 def _require_admin(db: Session, pubkey: str) -> AdminKey:
-    target = db.scalar(select(AdminKey).where(AdminKey.pubkey == pubkey))
+    target = _admin_by_pubkey(db, pubkey)
     if target is None:
         raise RegistryError(
             ErrorCode.ADMIN_NOT_FOUND,

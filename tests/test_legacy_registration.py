@@ -547,6 +547,29 @@ def test_legacy_deregistration_rejects_invalid_signature(
     assert exc_info.value.error == "invalid_signature"
 
 
+def test_legacy_delete_waits_for_migration(session_factory, overlapping_writes) -> None:
+    with session_factory() as session:
+        register_legacy_asset(session, legacy_request(pubkey=SIGNING_PUBKEY))
+
+    signature = deletion_signature(ASSET_ID)
+    with pytest.raises(RegistryError) as error:
+        overlapping_writes(
+            lambda session: migrate_legacy_asset_to_v2(session, ASSET_ID),
+            lambda session: deregister_legacy_asset(session, ASSET_ID, signature),
+        )
+    assert error.value.error == "forbidden"
+    with session_factory() as session:
+        assert get_v2_asset(session, ASSET_ID).initial_issuer_pubkey_source == "migrated_legacy_record"
+
+
+def test_migration_rejects_native_chain(session_factory) -> None:
+    with session_factory() as session:
+        register_v2_asset(session, v2_request())
+        with pytest.raises(RegistryError) as error:
+            migrate_legacy_asset_to_v2(session, V2_ASSET_ID)
+        assert error.value.error == "asset_conflict"
+
+
 def test_v1_to_v2_migration_marks_source_and_is_idempotent(session_factory) -> None:
     with session_factory() as session:
         register_legacy_asset(session, legacy_request())
