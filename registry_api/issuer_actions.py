@@ -6,7 +6,7 @@ from sqlalchemy import delete, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import active_asset_query, lock_active_asset, new_action
 from registry_api.canonical_json import require_canonical_json
 from registry_api.constants import Actor
 from registry_api.errors import ErrorCode, RegistryError, clean_pydantic_errors
@@ -69,49 +69,15 @@ def submit_issuer_action(
             {"url_asset_id": asset_id, "action_asset_id": action.asset_id},
         )
 
-    asset = db.scalar(
-        select(Asset)
-        .where(Asset.asset_id == action.asset_id)
-        .where(Asset.status == "active")
-    )
-    if asset is None:
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found",
-            {"asset_id": action.asset_id},
-            status_code=404,
-        )
-    if (
-        asset.contract_version == 0
-        and asset.initial_issuer_pubkey_source != "migrated_legacy_record"
-    ):
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found; legacy assets must be migrated before v2 issuer actions",
-            {"asset_id": action.asset_id},
-            status_code=404,
-        )
-    if asset.status != "active" and not isinstance(action, DeregisterAction):
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found",
-            {"asset_id": action.asset_id},
-            status_code=404,
-        )
-
     normalized_action = action.model_dump(mode="json")
-    existing = _existing_nonce_action(db, asset, action.nonce)
+    asset, existing = authenticate_issuer_write(
+        db, action.asset_id, normalized_action, payload, signature
+    )
     if existing is not None:
-        if existing.action == normalized_action:
-            return IssuerActionResponse(
-                status="idempotent_retry",
-                audit_entry=_audit_entry(existing),
-                asset=None,
-            )
-        raise RegistryError(
-            ErrorCode.NONCE_CONFLICT,
-            "nonce has already been used for a different issuer action",
-            status_code=409,
+        return IssuerActionResponse(
+            status="idempotent_retry",
+            audit_entry=_audit_entry(existing),
+            asset=None,
         )
 
     latest_action = _latest_chain_action(db, asset)
@@ -119,7 +85,6 @@ def submit_issuer_action(
     _check_freshness(
         db, asset, action.timestamp, now=now, freshness_window=freshness_window
     )
-    verify_canonical_payload_signature(asset.current_issuer_pubkey, signature, payload)
     _reject_no_op_action(db, asset, action)
 
     row = new_action(
@@ -146,6 +111,7 @@ def submit_issuer_action(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        raise_predecessor_conflict(db, asset, action.prev_action_hash, exc)
         raise RegistryError(
             ErrorCode.NONCE_CONFLICT,
             "nonce has already been used for this asset",
@@ -169,28 +135,7 @@ def get_latest_action_hash(db: Session, asset_id: str) -> LatestActionHashRespon
         normalized_asset_id = normalize_asset_id(asset_id)
     except ValueError as exc:
         raise RegistryError(ErrorCode.VALIDATION_ERROR, str(exc)) from exc
-    asset = db.scalar(
-        select(Asset)
-        .where(Asset.asset_id == normalized_asset_id)
-        .where(Asset.status == "active")
-    )
-    if asset is None:
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found",
-            {"asset_id": normalized_asset_id},
-            status_code=404,
-        )
-    if (
-        asset.contract_version == 0
-        and asset.initial_issuer_pubkey_source != "migrated_legacy_record"
-    ):
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found; legacy assets must be migrated before v2 issuer actions",
-            {"asset_id": asset.asset_id},
-            status_code=404,
-        )
+    asset = _active_issuer_asset(db, normalized_asset_id)
     latest = _latest_chain_action(db, asset)
     if latest is None or latest.action_hash is None:
         raise RegistryError(
@@ -423,6 +368,66 @@ def _custom_attribute(
     )
 
 
+def _active_issuer_asset(db: Session, asset_id: str, *, lock: bool = False) -> Asset:
+    asset = (
+        lock_active_asset(db, asset_id)
+        if lock
+        else db.scalar(active_asset_query(asset_id))
+    )
+    if asset is None:
+        raise RegistryError(
+            ErrorCode.ASSET_NOT_FOUND,
+            "asset not found",
+            {"asset_id": asset_id},
+            status_code=404,
+        )
+    if (
+        asset.contract_version == 0
+        and asset.initial_issuer_pubkey_source != "migrated_legacy_record"
+    ):
+        raise RegistryError(
+            ErrorCode.ASSET_NOT_FOUND,
+            "asset not found; legacy assets must be migrated before v2 issuer actions",
+            {"asset_id": asset.asset_id},
+            status_code=404,
+        )
+    return asset
+
+
+def authenticate_issuer_write(
+    db: Session, asset_id: str, action: dict[str, Any], payload: bytes, signature: str
+) -> tuple[Asset, Action | None]:
+    """Authenticate before locking and recheck mutable authorization after a wait."""
+    asset = _active_issuer_asset(db, asset_id)
+    existing = _existing_nonce_action(db, asset, action["nonce"])
+    signing_key = _issuer_signing_key(asset, existing, action)
+    verify_canonical_payload_signature(signing_key, signature, payload)
+
+    if existing is None:
+        asset = _active_issuer_asset(db, asset_id, lock=True)
+        existing = _existing_nonce_action(db, asset, action["nonce"])
+        locked_key = _issuer_signing_key(asset, existing, action)
+        if locked_key != signing_key:
+            verify_canonical_payload_signature(locked_key, signature, payload)
+
+    if existing is not None and existing.action != action:
+        raise RegistryError(
+            ErrorCode.NONCE_CONFLICT,
+            "nonce has already been used for a different issuer action",
+            status_code=409,
+        )
+    return asset, existing
+
+
+def _issuer_signing_key(
+    asset: Asset, existing: Action | None, action: dict[str, Any]
+) -> str:
+    # A retry after rotation is authorized by the signer of the accepted action.
+    if existing is not None and existing.action == action and existing.verified_pubkey:
+        return existing.verified_pubkey
+    return asset.current_issuer_pubkey
+
+
 def _existing_nonce_action(db: Session, asset: Asset, nonce: str) -> Action | None:
     return db.scalar(
         select(Action).where(
@@ -447,16 +452,35 @@ def _ensure_prev_action_hash(
 ) -> None:
     expected = latest.action_hash if latest is not None else None
     if expected is None or submitted != expected:
-        raise RegistryError(
-            ErrorCode.PREV_ACTION_HASH_MISMATCH,
-            "prev_action_hash does not match latest accepted action",
-            {
-                "asset_id": asset.asset_id,
-                "expected_prev_action_hash": expected,
-                "submitted_prev_action_hash": submitted,
-            },
-            status_code=409,
-        )
+        raise _predecessor_conflict(asset, submitted, latest)
+
+
+def _predecessor_conflict(
+    asset: Asset, submitted: str, latest: Action | None
+) -> RegistryError:
+    return RegistryError(
+        ErrorCode.PREV_ACTION_HASH_MISMATCH,
+        "prev_action_hash does not match latest accepted action",
+        {
+            "asset_id": asset.asset_id,
+            "expected_prev_action_hash": latest.action_hash
+            if latest is not None
+            else None,
+            "submitted_prev_action_hash": submitted,
+        },
+        status_code=409,
+    )
+
+
+def raise_predecessor_conflict(
+    db: Session, asset: Asset, submitted: str, exc: IntegrityError
+) -> None:
+    if (
+        getattr(getattr(exc.orig, "diag", None), "constraint_name", None)
+        == "actions_issuer_predecessor_uidx"
+    ):
+        latest = _latest_chain_action(db, asset)
+        raise _predecessor_conflict(asset, submitted, latest) from exc
 
 
 def _audit_entry(action: Action):

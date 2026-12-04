@@ -4,7 +4,7 @@ from typing import Literal
 from sqlalchemy import Select, select
 from sqlalchemy.orm import Session
 
-from registry_api.constants import Actor
+from registry_api.constants import Actor, Operation
 from registry_api.errors import ErrorCode, RegistryError
 from registry_api.models import Action, AdminAction, Asset
 from registry_api.schemas import AuditEntry, AuditLogResponse
@@ -108,7 +108,7 @@ def audit_entry_from_row(action: Action) -> AuditEntry:
         admin_id=action.admin_id,
         action=action.action,
         action_hash=action.action_hash,
-        signature=action.signature,
+        signature=None if action.operation == Operation.LEGACY_DEREGISTER else action.signature,
     )
 
 

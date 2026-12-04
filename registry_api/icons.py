@@ -5,6 +5,7 @@ import binascii
 import hashlib
 import io
 import math
+import struct
 import uuid
 from collections.abc import Iterator, Mapping
 from datetime import UTC, datetime, timedelta
@@ -12,14 +13,14 @@ from functools import lru_cache
 from importlib.resources import files
 from typing import Literal
 
-from PIL import Image, UnidentifiedImageError
+from PIL import Image, PngImagePlugin
 from pydantic import ValidationError
 from pydantic_core import to_json
 from sqlalchemy import Select, func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, load_only
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import lock_active_asset, new_action
 from registry_api.admin import (
     _existing_admin_asset_action,
     _get_or_create_annotations,
@@ -45,6 +46,8 @@ from registry_api.issuer_actions import (
     _check_freshness,
     _ensure_prev_action_hash,
     _latest_chain_action,
+    authenticate_issuer_write,
+    raise_predecessor_conflict,
 )
 from registry_api.models import Action, Asset, AssetIconProposal, IssuerPubkeyHistory
 from registry_api.schemas import (
@@ -72,7 +75,13 @@ MAX_STORED_ICON_BYTES = 1_048_576
 ICON_DIMENSIONS = (500, 500)
 
 
-def decode_and_validate_new_icon(encoded: str) -> tuple[bytes, str]:
+# Pillow applies this module setting to cumulative decompressed text per PNG.
+PngImagePlugin.MAX_TEXT_MEMORY = 1_048_576
+
+
+def _decode_new_icon(
+    encoded: str, expected_hash: str | None = None
+) -> tuple[bytes, str]:
     image_data = _decode_canonical_base64(encoded)
     if len(image_data) >= MAX_NEW_ICON_BYTES:
         raise RegistryError(
@@ -80,18 +89,23 @@ def decode_and_validate_new_icon(encoded: str) -> tuple[bytes, str]:
             f"icon must be smaller than {MAX_NEW_ICON_BYTES} decoded bytes",
             {"decoded_bytes": len(image_data), "maximum_exclusive": MAX_NEW_ICON_BYTES},
         )
-    image = _verified_png(image_data)
-    if image.size != ICON_DIMENSIONS:
+    digest = hashlib.sha256(image_data).hexdigest()
+    if expected_hash is not None and digest != expected_hash:
         raise RegistryError(
-            ErrorCode.INVALID_ICON,
-            "icon must be exactly 500x500 pixels",
-            {"width": image.width, "height": image.height},
+            ErrorCode.ICON_HASH_MISMATCH,
+            "submitted icon_hash does not match the decoded image bytes",
+            {"expected_icon_hash": digest, "submitted_icon_hash": expected_hash},
+            status_code=409,
         )
-    if "A" not in image.getbands():
-        raise RegistryError(
-            ErrorCode.INVALID_ICON, "icon PNG must contain an alpha channel"
-        )
-    return image_data, hashlib.sha256(image_data).hexdigest()
+    return image_data, digest
+
+
+def decode_and_validate_new_icon(
+    encoded: str, expected_hash: str | None = None
+) -> tuple[bytes, str]:
+    image_data, digest = _decode_new_icon(encoded, expected_hash)
+    _verified_png(image_data, require_icon_dimensions_and_alpha=True)
+    return image_data, digest
 
 
 def decode_legacy_icon(encoded: str) -> tuple[bytes, str, list[str]]:
@@ -101,13 +115,13 @@ def decode_legacy_icon(encoded: str) -> tuple[bytes, str, list[str]]:
             ErrorCode.INVALID_ICON,
             f"legacy icon must not exceed {MAX_STORED_ICON_BYTES} decoded bytes",
         )
-    image = _verified_png(image_data)
+    size, has_alpha = _verified_png(image_data)
     deviations: list[str] = []
-    if image.size != ICON_DIMENSIONS:
+    if size != ICON_DIMENSIONS:
         deviations.append("dimensions")
     if len(image_data) >= MAX_NEW_ICON_BYTES:
         deviations.append("size")
-    if "A" not in image.getbands():
+    if not has_alpha:
         deviations.append("alpha")
     return image_data, hashlib.sha256(image_data).hexdigest(), deviations
 
@@ -123,29 +137,26 @@ def submit_icon_proposal(
     freshness_window: timedelta = FRESHNESS_WINDOW,
 ) -> IconProposalResponse:
     validate_signature_encoding(signature)
-    image_data = _validated_proposal_image(asset_id, action, icon)
-    asset = _active_asset_for_icon_proposal(db, action.asset_id)
+    _check_icon_asset_id(asset_id, action.asset_id)
     normalized_action = action.model_dump(mode="json")
-    retry = _existing_icon_proposal_response(
+    asset, existing = authenticate_issuer_write(
         db,
-        asset=asset,
-        nonce=action.nonce,
-        normalized_action=normalized_action,
+        action.asset_id,
+        normalized_action,
+        canonical_json_bytes(normalized_action),
+        signature,
     )
-    if retry is not None:
-        return retry
+    if existing is not None:
+        _decode_new_icon(icon, action.icon_hash)
+        return _existing_icon_proposal_response(db, asset=asset, existing=existing)
     _ensure_prev_action_hash(
         asset, action.prev_action_hash, _latest_chain_action(db, asset)
     )
     _check_freshness(
         db, asset, action.timestamp, now=now, freshness_window=freshness_window
     )
-    verify_canonical_payload_signature(
-        asset.current_issuer_pubkey,
-        signature,
-        canonical_json_bytes(normalized_action),
-    )
     _require_icon_proposal_slot(db, asset, action.icon_hash)
+    image_data, _ = decode_and_validate_new_icon(icon, action.icon_hash)
     action_row = new_action(
         asset,
         actor=Actor.ISSUER,
@@ -170,84 +181,34 @@ def submit_icon_proposal(
     return _proposal_response("applied", proposal, action_row, asset.asset_id)
 
 
-def _validated_proposal_image(
-    asset_id: str,
-    action: ProposeIconAction,
-    icon: str,
-) -> bytes:
-    image_data, expected_hash = decode_and_validate_new_icon(icon)
-    if expected_hash != action.icon_hash:
-        raise RegistryError(
-            ErrorCode.ICON_HASH_MISMATCH,
-            "submitted icon_hash does not match the decoded image bytes",
-            {
-                "expected_icon_hash": expected_hash,
-                "submitted_icon_hash": action.icon_hash,
-            },
-            status_code=409,
-        )
-    if action.asset_id != asset_id.lower():
+def _check_icon_asset_id(asset_id: str, signed_asset_id: str) -> None:
+    if signed_asset_id != asset_id.lower():
         raise RegistryError(
             ErrorCode.ASSET_ID_MISMATCH,
             "URL asset_id does not match signed action asset_id",
-            {"url_asset_id": asset_id, "action_asset_id": action.asset_id},
+            {"url_asset_id": asset_id, "action_asset_id": signed_asset_id},
         )
-    return image_data
-
-
-def _active_asset_for_icon_proposal(db: Session, asset_id: str) -> Asset:
-    asset = db.scalar(
-        select(Asset).where(
-            Asset.asset_id == asset_id,
-            Asset.status == "active",
-        )
-    )
-    if asset is None:
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found",
-            {"asset_id": asset_id},
-            status_code=404,
-        )
-    if (
-        asset.contract_version == 0
-        and asset.initial_issuer_pubkey_source != "migrated_legacy_record"
-    ):
-        raise RegistryError(
-            ErrorCode.ASSET_NOT_FOUND,
-            "asset not found; legacy assets must be migrated before v2 issuer actions",
-            {"asset_id": asset_id},
-            status_code=404,
-        )
-    return asset
 
 
 def _existing_icon_proposal_response(
     db: Session,
     *,
     asset: Asset,
-    nonce: str,
-    normalized_action: dict,
-) -> IconProposalResponse | None:
-    existing = db.scalar(
-        select(Action).where(
-            Action.asset_uuid == asset.asset_uuid,
-            Action.actor == Actor.ISSUER,
-            Action.nonce == nonce,
-        )
-    )
-    if existing is None:
-        return None
-    if existing.action != normalized_action:
-        raise RegistryError(
-            ErrorCode.NONCE_CONFLICT,
-            "nonce has already been used for a different issuer action",
-            status_code=409,
-        )
+    existing: Action,
+) -> IconProposalResponse:
     proposal = db.scalar(
-        select(AssetIconProposal).where(
-            AssetIconProposal.proposed_by_action_uuid == existing.action_uuid
+        select(AssetIconProposal)
+        .options(
+            load_only(
+                AssetIconProposal.icon_proposal_uuid,
+                AssetIconProposal.icon_hash,
+                AssetIconProposal.status,
+                AssetIconProposal.proposed_at,
+                AssetIconProposal.decided_at,
+                AssetIconProposal.obsoleted_at,
+            )
         )
+        .where(AssetIconProposal.proposed_by_action_uuid == existing.action_uuid)
     )
     if proposal is None:
         raise RegistryError(
@@ -291,6 +252,7 @@ def _commit_icon_proposal(
     action_row: Action,
     proposal: AssetIconProposal,
 ) -> None:
+    submitted_prev_action_hash = action_row.action["prev_action_hash"]
     try:
         db.add_all([action_row, proposal])
         db.flush()
@@ -300,6 +262,7 @@ def _commit_icon_proposal(
         db.commit()
     except IntegrityError as exc:
         db.rollback()
+        raise_predecessor_conflict(db, asset, submitted_prev_action_hash, exc)
         pending = db.scalar(
             select(AssetIconProposal.icon_proposal_uuid).where(
                 AssetIconProposal.asset_uuid == asset.asset_uuid,
@@ -621,7 +584,7 @@ def set_admin_asset_icon(
     now: datetime | None = None,
 ):
     validate_signature_encoding(signature)
-    image_data = _validated_admin_icon_image(asset_id, action, icon)
+    _check_icon_asset_id(asset_id, action.asset_id)
     normalized_action = action.model_dump(mode="json")
     verified = verify_admin_asset_action(
         db,
@@ -640,8 +603,10 @@ def set_admin_asset_icon(
     if existing_action is not None:
         from registry_api.v2_assets import asset_response_from_row
 
+        _decode_new_icon(icon, action.icon_hash)
         return asset_response_from_row(db, asset)
     _reject_current_icon_no_op(asset, action.icon_hash)
+    image_data, _ = decode_and_validate_new_icon(icon, action.icon_hash)
     proposal = _reusable_icon_proposal(
         db,
         asset=asset,
@@ -659,31 +624,6 @@ def set_admin_asset_icon(
     from registry_api.v2_assets import asset_response_from_row
 
     return asset_response_from_row(db, asset)
-
-
-def _validated_admin_icon_image(
-    asset_id: str,
-    action: SetIconAction,
-    icon: str,
-) -> bytes:
-    image_data, expected_hash = decode_and_validate_new_icon(icon)
-    if expected_hash != action.icon_hash:
-        raise RegistryError(
-            ErrorCode.ICON_HASH_MISMATCH,
-            "submitted icon_hash does not match the decoded image bytes",
-            {
-                "expected_icon_hash": expected_hash,
-                "submitted_icon_hash": action.icon_hash,
-            },
-            status_code=409,
-        )
-    if action.asset_id != asset_id.lower():
-        raise RegistryError(
-            ErrorCode.ASSET_ID_MISMATCH,
-            "URL asset_id does not match signed action asset_id",
-            {"url_asset_id": asset_id, "action_asset_id": action.asset_id},
-        )
-    return image_data
 
 
 def _reject_current_icon_no_op(asset: Asset, icon_hash: str) -> None:
@@ -812,12 +752,7 @@ def _verify_icon_decision(
 
 
 def _active_asset_for_icon_decision(db: Session, asset_id: str) -> Asset:
-    asset = db.scalar(
-        select(Asset).where(
-            Asset.asset_id == asset_id,
-            Asset.status == "active",
-        )
-    )
+    asset = lock_active_asset(db, asset_id)
     if asset is None:
         raise RegistryError(
             ErrorCode.ASSET_NOT_FOUND,
@@ -1110,10 +1045,9 @@ def liquid_mainnet_policy_asset_icon_base64() -> str:
     if len(image_data) > MAX_STORED_ICON_BYTES:
         raise RuntimeError("bundled Liquid policy asset icon is too large")
     try:
-        image = _verified_png(image_data)
+        _verified_png(image_data)
     except RegistryError as exc:
         raise RuntimeError("bundled Liquid policy asset icon is invalid") from exc
-    image.close()
     return base64.b64encode(image_data).decode("ascii")
 
 
@@ -1196,18 +1130,37 @@ def _decode_canonical_base64(encoded: str) -> bytes:
     return image_data
 
 
-def _verified_png(image_data: bytes) -> Image.Image:
+def _verified_png(
+    image_data: bytes, *, require_icon_dimensions_and_alpha: bool = False
+) -> tuple[tuple[int, int], bool]:
     try:
-        with Image.open(io.BytesIO(image_data)) as candidate:
-            if candidate.format != "PNG":
-                raise RegistryError(ErrorCode.INVALID_ICON, "icon must be a PNG image")
+        with Image.open(io.BytesIO(image_data), formats=("PNG",)) as candidate:
+            size = candidate.size
+            has_alpha = "A" in candidate.getbands()
+            if require_icon_dimensions_and_alpha:
+                if size != ICON_DIMENSIONS:
+                    raise RegistryError(
+                        ErrorCode.INVALID_ICON,
+                        "icon must be exactly 500x500 pixels",
+                        {"width": candidate.width, "height": candidate.height},
+                    )
+                if not has_alpha:
+                    raise RegistryError(
+                        ErrorCode.INVALID_ICON, "icon PNG must contain an alpha channel"
+                    )
             candidate.verify()
-        image = Image.open(io.BytesIO(image_data))
-        image.load()
-        return image
-    except RegistryError:
-        raise
-    except (UnidentifiedImageError, OSError, ValueError) as exc:
+        with Image.open(io.BytesIO(image_data), formats=("PNG",)) as image:
+            image.load()
+        return size, has_alpha
+    except (
+        Image.DecompressionBombError,
+        LookupError,
+        OSError,
+        ValueError,
+        SyntaxError,
+        EOFError,
+        struct.error,
+    ) as exc:
         raise RegistryError(
             ErrorCode.INVALID_ICON, "icon must be a valid PNG image"
         ) from exc

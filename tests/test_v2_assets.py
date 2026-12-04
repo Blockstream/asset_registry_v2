@@ -686,7 +686,7 @@ def test_asset_cache_invalidates_after_issuer_metadata_change(session_factory, a
 
 
 def test_asset_cache_invalidates_filtered_and_empty_lists_after_deregistration(session_factory, asset_cache_client):
-    from registry_api.legacy_assets import deregister_legacy_asset
+    from registry_api.issuer_actions import get_latest_action_hash, submit_issuer_action
 
     paths = ["/", "/index.json", "/v2/assets/all.json", "/v2/assets?ticker=V2ASSET", "/v2/assets?page=2&page_size=1", "/v2/assets?name=NoMatch"]
     with session_factory() as session:
@@ -696,7 +696,15 @@ def test_asset_cache_invalidates_filtered_and_empty_lists_after_deregistration(s
 
     dates = {path: asset_cache_client.get(path).headers["Last-Modified"] for path in paths}
     with session_factory() as session:
-        deregister_legacy_asset(session, ASSET_ID, signed_message(f"remove {ASSET_ID} from registry".encode()))
+        payload = canonical_json_bytes({
+            "signing_context": "liquid-asset-registry-action-v1",
+            "asset_id": ASSET_ID,
+            "operation": "deregister",
+            "nonce": "cache-deregister",
+            "timestamp": datetime.now(UTC).isoformat().replace("+00:00", "Z"),
+            "prev_action_hash": get_latest_action_hash(session, ASSET_ID).action_hash,
+        })
+        submit_issuer_action(session, asset_id=ASSET_ID, payload=payload, signature=signed_message(payload))
 
     for path in paths:
         response = asset_cache_client.get(path, headers={"If-Modified-Since": dates[path]})

@@ -286,6 +286,9 @@ unique (audit_sequence)
 create unique index actions_issuer_nonce_uidx
   on actions (asset_uuid, nonce)
   where actor = 'issuer';
+create unique index actions_issuer_predecessor_uidx
+  on actions (asset_uuid, (action ->> 'prev_action_hash'))
+  where actor = 'issuer' and action_hash is not null and action ? 'prev_action_hash';
 create index actions_asset_sequence_idx on actions (asset_uuid, audit_sequence);
 create index actions_chain_asset_sequence_idx on actions (asset_chain_id, audit_sequence);
 create index actions_operation_sequence_idx on actions (operation, audit_sequence);
@@ -294,6 +297,8 @@ create index actions_received_at_idx on actions (server_received_at, audit_seque
 ```
 
 `actor` and `operation` are service-level enum values. The database stores them as strings so operation additions do not require schema migrations.
+
+Migration `0019_issuer_predecessor` logs the audit sequences of any pre-existing duplicate successors and preserves those signed records. The first successor keeps its predecessor reserved in the index, so future inserts cannot add another branch.
 
 Nonce idempotency:
 

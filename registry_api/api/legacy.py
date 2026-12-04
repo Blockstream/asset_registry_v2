@@ -21,7 +21,11 @@ from registry_api.icons import (
     liquid_mainnet_policy_asset_icon_fallback,
     stream_icon_map_bytes,
 )
-from registry_api.legacy_assets import deregister_legacy_asset, get_legacy_asset
+from registry_api.legacy_assets import (
+    LegacyAlreadyDeregisteredError,
+    deregister_legacy_asset,
+    get_legacy_asset,
+)
 from registry_api.legacy_response import legacy_registration_response
 from registry_api.registration import register_legacy_asset
 from registry_api.schemas import (
@@ -260,7 +264,10 @@ def delete_asset_legacy_root(
     try:
         message = deregister_legacy_asset(db, asset_id, request.signature)
     except RegistryError as exc:
-        if not settings.legacy_shadow_write:
+        if not settings.legacy_shadow_write or (
+            exc.error != ErrorCode.ASSET_NOT_FOUND
+            and not isinstance(exc, LegacyAlreadyDeregisteredError)
+        ):
             raise
         local_error = exc
         message = None

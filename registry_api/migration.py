@@ -1,11 +1,11 @@
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from registry_api.action_writer import new_action
+from registry_api.action_writer import lock_active_asset, new_action
 from registry_api.admin_actions import require_admin_permission, verify_admin_asset_action
 from registry_api.constants import Actor, Operation
 from registry_api.errors import ErrorCode, RegistryError
-from registry_api.models import Action, Asset
+from registry_api.models import Action
 from registry_api.schemas import AuditEntry, IssuerActionResponse, MigrateAssetAction
 from registry_api.serialized_fragments import refresh_asset_serialized_fragments
 from registry_api.validation import normalize_asset_id
@@ -33,9 +33,11 @@ def migrate_legacy_asset_to_v2(
             )
         require_admin_permission(verified.actor, "migrate_assets")
 
-    asset = db.scalar(select(Asset).where(Asset.asset_id == normalized_asset_id, Asset.status == "active"))
+    asset = lock_active_asset(db, normalized_asset_id)
     if asset is None:
         raise RegistryError(ErrorCode.ASSET_NOT_FOUND, "asset not found", {"asset_id": normalized_asset_id}, status_code=404)
+    if asset.contract_version != 0:
+        raise RegistryError(ErrorCode.ASSET_CONFLICT, "only legacy assets can be migrated", status_code=409)
     if asset.ticker is None or asset.ticker == "":
         raise RegistryError(
             ErrorCode.VALIDATION_ERROR,

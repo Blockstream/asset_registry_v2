@@ -385,6 +385,15 @@ class Action(Base):
             unique=True,
             postgresql_where=text("actor = 'issuer'"),
         ),
+        # Owned by migration 0019_issuer_predecessor, which may append
+        # `AND audit_sequence NOT IN (...)` if pre-existing forks were preserved.
+        Index(
+            "actions_issuer_predecessor_uidx",
+            "asset_uuid",
+            text("(action ->> 'prev_action_hash')"),
+            unique=True,
+            postgresql_where=text("actor = 'issuer' AND action_hash IS NOT NULL AND action ? 'prev_action_hash'"),
+        ),
         Index(
             "actions_asset_hash_sequence_idx",
             "asset_uuid",
