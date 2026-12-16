@@ -24,6 +24,7 @@ from registry_api.validation import (
     DOMAIN_VERIFICATION_METHODS,
     INITIAL_ISSUER_PUBKEY_SOURCES,
     normalize_asset_id,
+    normalize_curve_pubkey,
     normalize_domain,
     normalize_pubkey,
     reject_nul_characters,
@@ -248,7 +249,7 @@ class LegacyContractMetadata(BaseModel):
     @field_validator("issuer_pubkey")
     @classmethod
     def validate_issuer_pubkey(cls, value: str) -> str:
-        return normalize_pubkey(value)
+        return normalize_curve_pubkey(value)
 
     @field_validator("name", "collection")
     @classmethod
@@ -329,7 +330,7 @@ class ContractMetadata(StrictModel):
     @field_validator("initial_issuer_pubkey")
     @classmethod
     def validate_initial_issuer_pubkey(cls, value: str) -> str:
-        return normalize_pubkey(value)
+        return normalize_curve_pubkey(value)
 
 
 class ContractMetadataResponse(BaseModel):
@@ -596,12 +597,19 @@ class DeregisterAction(BaseIssuerAction):
 class RotateIssuerPubkeyAction(BaseIssuerAction):
     operation: Literal[Operation.ROTATE_ISSUER_PUBKEY]  # pyright: ignore[reportInvalidTypeForm]
     new_issuer_pubkey: Pubkey
-    new_issuer_pubkey_signature: str | None = None
+    new_issuer_pubkey_signature: str = Field(
+        description=(
+            "Proof that the new key is held: a base64 compact Bitcoin Signed Message signature by "
+            "new_issuer_pubkey over the canonical JSON object with the fields asset_id, new_issuer_pubkey, "
+            "prev_action_hash (equal to the values in this action, hex in lower case) and "
+            "signing_context = liquid-asset-registry-key-possession-v1."
+        )
+    )
 
     @field_validator("new_issuer_pubkey")
     @classmethod
     def validate_new_pubkey(cls, value: str) -> str:
-        return normalize_pubkey(value)
+        return normalize_curve_pubkey(value)
 
 
 class ProposeIconAction(BaseIssuerAction):
@@ -653,7 +661,7 @@ class AddAdminAction(BaseAdminAction):
     @field_validator("admin_pubkey")
     @classmethod
     def validate_admin_pubkey(cls, value: str) -> str:
-        return normalize_pubkey(value)
+        return normalize_curve_pubkey(value)
 
     @field_validator("friendly_name")
     @classmethod

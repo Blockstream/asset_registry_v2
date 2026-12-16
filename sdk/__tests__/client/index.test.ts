@@ -1,5 +1,6 @@
-import { AdminClient, AssetRegistryClient, type ClientConfig } from "../../src/client/index.ts";
-import { SignerBase } from "../../src/signer/signer.ts";
+import { AdminClient, AssetRegistryClient, V2Client, type ClientConfig } from "../../src/client/index.ts";
+import { Signer, SignerBase } from "../../src/signer/signer.ts";
+import { verifySignature } from "../../src/utils/signatures.ts";
 
 class FakeSigner implements SignerBase {
   signedData: string[] = [];
@@ -161,6 +162,56 @@ describe("AssetRegistryClient", () => {
       expect(body.custom_key).toBe("isin");
       expect(body.customKey).toBeUndefined();
       expect(body.prev_action_hash).toBe("c".repeat(64));
+    });
+  });
+
+  describe("v2 issuer key rotation", () => {
+    const newSigner = new Signer("cd".repeat(32));
+    const newPubkey = newSigner.getPubkey();
+    const prevActionHash = "d".repeat(64);
+    const possession = { assetId, newPubkey, prevActionHash };
+    const applied = () =>
+      new Response(JSON.stringify({ status: "applied", audit_entry: { audit_id: 2, action: {} } }), { status: 200 });
+    const postedBody = (call: unknown[]) => JSON.parse((call[1] as RequestInit).body as string);
+
+    it("builds the canonical possession message", () => {
+      expect(V2Client.issuerKeyPossessionJson({ ...possession, newPubkey: newPubkey.toUpperCase() })).toBe(
+        `{"asset_id":"${assetId}","new_issuer_pubkey":"${newPubkey}","prev_action_hash":"${prevActionHash}","signing_context":"liquid-asset-registry-key-possession-v1"}`
+      );
+    });
+
+    it("signs the possession message with the new key", async () => {
+      const fetchMock = jest
+        .spyOn(global, "fetch")
+        .mockResolvedValueOnce(new Response(JSON.stringify({ action_hash: prevActionHash }), { status: 200 }))
+        .mockResolvedValueOnce(applied());
+      const client = new AssetRegistryClient({ baseUrl: "https://api.example.com", signer: new FakeSigner() });
+
+      await client.v2.rotateIssuerKey(assetId, newPubkey, newSigner);
+
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      const body = postedBody(fetchMock.mock.calls[1]);
+      expect(body.prev_action_hash).toBe(prevActionHash);
+      await expect(
+        verifySignature(V2Client.issuerKeyPossessionJson(possession), {
+          signature: body.new_issuer_pubkey_signature,
+          pubkey: newPubkey,
+        })
+      ).resolves.toBe(true);
+    });
+
+    it("submits a prepared possession proof with its own action hash", async () => {
+      const fetchMock = jest.spyOn(global, "fetch").mockResolvedValueOnce(applied());
+      const client = new AssetRegistryClient({ baseUrl: "https://api.example.com", signer: new FakeSigner() });
+
+      await client.v2.rotateIssuerKey(assetId, newPubkey, { signature: "prepared", prevActionHash });
+
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(postedBody(fetchMock.mock.calls[0])).toMatchObject({
+        new_issuer_pubkey: newPubkey,
+        new_issuer_pubkey_signature: "prepared",
+        prev_action_hash: prevActionHash,
+      });
     });
   });
 

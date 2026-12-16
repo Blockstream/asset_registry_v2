@@ -7,7 +7,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from registry_api.action_writer import active_asset_query, lock_active_asset, new_action
-from registry_api.canonical_json import require_canonical_json
+from registry_api.canonical_json import canonical_json_bytes, require_canonical_json
 from registry_api.constants import Actor
 from registry_api.errors import ErrorCode, RegistryError, clean_pydantic_errors
 from registry_api.models import (
@@ -40,6 +40,7 @@ from registry_api.v2_assets import asset_response_from_row
 
 ISSUER_ACTION_ADAPTER = TypeAdapter(IssuerAction)
 FRESHNESS_WINDOW = timedelta(minutes=5)
+KEY_POSSESSION_CONTEXT = "liquid-asset-registry-key-possession-v1"
 
 
 def submit_issuer_action(
@@ -68,6 +69,9 @@ def submit_issuer_action(
             "URL asset_id does not match signed action asset_id",
             {"url_asset_id": asset_id, "action_asset_id": action.asset_id},
         )
+
+    if isinstance(action, RotateIssuerPubkeyAction):
+        _verify_new_key_possession(action)
 
     normalized_action = action.model_dump(mode="json")
     asset, existing = authenticate_issuer_write(
@@ -274,6 +278,22 @@ def _apply_delete_custom_field(
         )
     )
     _touch_mutable(db, asset, row)
+
+
+def _verify_new_key_possession(action: RotateIssuerPubkeyAction) -> None:
+    verify_canonical_payload_signature(
+        action.new_issuer_pubkey,
+        action.new_issuer_pubkey_signature,
+        canonical_json_bytes(
+            {
+                "signing_context": KEY_POSSESSION_CONTEXT,
+                "asset_id": action.asset_id,
+                "new_issuer_pubkey": action.new_issuer_pubkey,
+                "prev_action_hash": action.prev_action_hash,
+            }
+        ),
+        failure_message="new issuer key possession signature verification failed",
+    )
 
 
 def _apply_rotation(

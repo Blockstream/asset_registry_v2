@@ -236,7 +236,7 @@ def test_waiting_issuer_write_rechecks_chain_and_signer(
                 "nonce": "nonce-rotate",
                 "timestamp": iso(NOW),
             }
-            rotated = submit_signed(session, action)
+            rotated = submit_signed(session, with_possession_proof(session, action))
             waiting_action["prev_action_hash"] = rotated.audit_entry.action_hash
         else:
             submit_signed(
@@ -338,6 +338,8 @@ def test_rejects_issuer_no_ops_before_action_insertion(session_factory, register
 
     with session_factory() as session:
         for action in no_ops:
+            if action["operation"] == "rotate_issuer_pubkey":
+                with_possession_proof(session, action, PRIVATE_KEY)
             with pytest.raises(RegistryError) as exc_info:
                 submit_signed(session, action)
             assert exc_info.value.error == "no_op_action"
@@ -384,7 +386,7 @@ def test_rotate_issuer_pubkey_closes_old_key_and_requires_new_key_for_future_act
     }
 
     with session_factory() as session:
-        rotated = submit_signed(session, rotation)
+        rotated = submit_signed(session, with_possession_proof(session, rotation))
 
         retry = submit_signed(session, rotation)
         assert retry.status == "idempotent_retry"
@@ -408,6 +410,68 @@ def test_rotate_issuer_pubkey_closes_old_key_and_requires_new_key_for_future_act
     assert response.status == "applied"
     assert response.audit_entry.verified_pubkey == NEW_PUBKEY
     assert response.asset.mutable.custom["isin"] == "bond"
+
+
+def rotation_action(new_pubkey: str) -> dict:
+    return {
+        "signing_context": "liquid-asset-registry-action-v1",
+        "asset_id": ASSET_ID,
+        "operation": "rotate_issuer_pubkey",
+        "timestamp": iso(NOW),
+        "nonce": "nonce-rotate",
+        "new_issuer_pubkey": new_pubkey,
+    }
+
+
+def assert_rotation_rejected(session, rotation: dict, error: str) -> None:
+    with pytest.raises(RegistryError) as exc_info:
+        submit_signed(session, rotation)
+    assert exc_info.value.error == error
+
+    response = submit_signed(session, set_custom_field_action("isin", "NEW", "nonce-after-rejection"))
+    assert response.status == "applied"
+    assert response.asset.current_issuer_pubkey == PUBKEY
+
+
+def test_rotation_rejects_off_curve_key(session_factory, registered_asset) -> None:
+    with session_factory() as session:
+        rotation = with_possession_proof(session, rotation_action("02" + "0" * 63 + "5"))
+        assert_rotation_rejected(session, rotation, "validation_error")
+
+
+def test_rotation_rejects_missing_possession_signature(session_factory, registered_asset) -> None:
+    with session_factory() as session:
+        assert_rotation_rejected(session, rotation_action(NEW_PUBKEY), "validation_error")
+
+
+@pytest.mark.parametrize("signature", ["", "not-a-signature", "3045022100"])
+def test_rotation_rejects_malformed_possession_signature(session_factory, registered_asset, signature) -> None:
+    with session_factory() as session:
+        rotation = {**rotation_action(NEW_PUBKEY), "new_issuer_pubkey_signature": signature}
+        assert_rotation_rejected(session, rotation, "invalid_signature")
+
+
+def test_rotation_rejects_possession_signature_from_another_key(session_factory, registered_asset) -> None:
+    with session_factory() as session:
+        rotation = with_possession_proof(session, rotation_action(NEW_PUBKEY), PRIVATE_KEY)
+        assert_rotation_rejected(session, rotation, "invalid_signature")
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        {"asset_id": "0" * 64},
+        {"prev_action_hash": "0" * 64},
+        {"new_issuer_pubkey": "02" + "ab" * 32},
+        {"signing_context": "liquid-asset-registry-action-v1"},
+    ],
+)
+def test_rotation_rejects_possession_signature_for_another_rotation(
+    session_factory, registered_asset, changed
+) -> None:
+    with session_factory() as session:
+        rotation = with_possession_proof(session, rotation_action(NEW_PUBKEY), **changed)
+        assert_rotation_rejected(session, rotation, "invalid_signature")
 
 
 def test_rejects_old_path_based_actions(session_factory, registered_asset) -> None:
@@ -443,6 +507,18 @@ def submit_signed(session, action: dict, *, private_key: int = PRIVATE_KEY):
 def add_prev_action_hash(session, action: dict) -> dict:
     if "prev_action_hash" not in action and action.get("operation") != "replace":
         action["prev_action_hash"] = get_latest_action_hash(session, ASSET_ID).action_hash
+    return action
+
+
+def with_possession_proof(session, action: dict, private_key: int = NEW_PRIVATE_KEY, **changed) -> dict:
+    add_prev_action_hash(session, action)
+    message = {
+        "signing_context": "liquid-asset-registry-key-possession-v1",
+        "asset_id": action["asset_id"],
+        "new_issuer_pubkey": action["new_issuer_pubkey"],
+        "prev_action_hash": action["prev_action_hash"],
+    }
+    action["new_issuer_pubkey_signature"] = sign_payload(message | changed, private_key)
     return action
 
 

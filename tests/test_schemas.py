@@ -13,11 +13,13 @@ from registry_api.schemas import (
     LegacyContractMetadata,
     MigrateAssetAction,
     RegisterAssetRequest,
+    RemoveAdminAction,
 )
 from registry_api.settings import get_settings
 
 ASSET_ID = "AA909F1B00000000000000000000000000000000000000000000000000000000"
 PUBKEY = "0382375B3986FEB6F33D96F86C4BC5E09F53D7B3E4EB5B90EECA6D487B7EB40A65"
+OFF_CURVE_PUBKEY = "02" + "0" * 63 + "5"
 ACTION_HASH = "a" * 64
 ISSUER_ACTION_ADAPTER = TypeAdapter(IssuerAction)
 
@@ -678,3 +680,37 @@ def test_migrate_asset_admin_action_validates_asset_id() -> None:
     )
 
     assert action.asset_id == ASSET_ID.lower()
+
+
+@pytest.mark.parametrize("model", [LegacyContractMetadata, ContractMetadata, ContractMetadataResponse])
+def test_contract_issuer_key_must_be_on_curve_only_in_requests(model) -> None:
+    field = "issuer_pubkey" if model is LegacyContractMetadata else "initial_issuer_pubkey"
+    contract = {
+        "entity": {"domain": "proof.example.com"},
+        "name": "Example Asset",
+        "precision": 8,
+        "ticker": "EXAMPLE",
+        "version": 0 if model is LegacyContractMetadata else 2,
+        field: OFF_CURVE_PUBKEY,
+    }
+
+    if model is ContractMetadataResponse:
+        assert model.model_validate(contract).initial_issuer_pubkey == OFF_CURVE_PUBKEY
+    else:
+        with pytest.raises(ValidationError, match="not a point on the secp256k1 curve"):
+            model.model_validate(contract)
+
+
+def test_invalid_admin_key_cannot_be_added_but_can_be_removed() -> None:
+    action = {
+        "signing_context": "liquid-asset-registry-admin-action-v1",
+        "actor_pubkey": PUBKEY,
+        "timestamp": datetime.now(UTC),
+        "nonce": "nonce-off-curve-admin",
+        "admin_pubkey": OFF_CURVE_PUBKEY,
+    }
+
+    with pytest.raises(ValidationError, match="not a point on the secp256k1 curve"):
+        AddAdminAction.model_validate({**action, "operation": "add_admin", "friendly_name": "Bad key"})
+    removal = RemoveAdminAction.model_validate({**action, "operation": "remove_admin"})
+    assert removal.admin_pubkey == OFF_CURVE_PUBKEY

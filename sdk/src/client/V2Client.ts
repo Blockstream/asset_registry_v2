@@ -37,9 +37,22 @@ import { validateAssetId, validatePubkey } from "../utils/validation.js";
 import { BaseClient } from "./BaseClient.js";
 
 const SIGNING_CONTEXT = "liquid-asset-registry-action-v1" as const;
+const KEY_POSSESSION_CONTEXT = "liquid-asset-registry-key-possession-v1" as const;
 
 export interface V2RegisterOptions {
   domainSignature?: string;
+}
+
+export interface IssuerKeyPossession {
+  assetId: string;
+  newPubkey: string;
+  prevActionHash: string;
+}
+
+/** Possession signature prepared separately, with the action hash it was signed for. */
+export interface IssuerKeyPossessionProof {
+  signature: string;
+  prevActionHash: string;
 }
 
 export interface IconProposalOptions {
@@ -78,6 +91,18 @@ export class V2Client extends BaseClient {
     const contract = "contract" in assetOrContract ? assetOrContract.contract : assetOrContract;
     const canonical = V2Client.normalizedRegistrationContractJson(contract);
     return { canonicalJson: canonical, signature: await this.getSigner().signData(canonical) };
+  }
+
+  /** Message the new issuer key signs to approve a rotation. */
+  static issuerKeyPossessionJson({ assetId, newPubkey, prevActionHash }: IssuerKeyPossession): string {
+    validateAssetId(assetId);
+    validatePubkey(newPubkey);
+    return canonicalJson({
+      signing_context: KEY_POSSESSION_CONTEXT,
+      asset_id: assetId.toLowerCase(),
+      new_issuer_pubkey: newPubkey.toLowerCase(),
+      prev_action_hash: prevActionHash.toLowerCase(),
+    });
   }
 
   async search(params: SearchParams = {}): Promise<SearchResponse> {
@@ -230,14 +255,30 @@ export class V2Client extends BaseClient {
     return this.submitIssuerAction(action);
   }
 
-  async rotateIssuerKey(assetId: string, newPubkey: string): Promise<IssuerActionResponse> {
+  /** Pass the new key's signer, or a proof signed in advance when that key is held elsewhere. */
+  async rotateIssuerKey(
+    assetId: string,
+    newPubkey: string,
+    newKey: SignerBase | IssuerKeyPossessionProof
+  ): Promise<IssuerActionResponse> {
+    validateAssetId(assetId);
     validatePubkey(newPubkey);
+    let proof: IssuerKeyPossessionProof;
+    if ("signData" in newKey) {
+      const prevActionHash = (await this.getLatestActionHash(assetId)).action_hash;
+      const message = V2Client.issuerKeyPossessionJson({ assetId, newPubkey, prevActionHash });
+      proof = { signature: await newKey.signData(message), prevActionHash };
+    } else {
+      proof = newKey;
+    }
     const action: IssuerActionInput = {
       signing_context: SIGNING_CONTEXT,
       asset_id: assetId,
       operation: "rotate_issuer_pubkey",
       new_issuer_pubkey: newPubkey.toLowerCase(),
-    } satisfies Omit<RotateIssuerPubkeyAction, "prev_action_hash" | "timestamp" | "nonce">;
+      new_issuer_pubkey_signature: proof.signature,
+      prev_action_hash: proof.prevActionHash,
+    } satisfies Omit<RotateIssuerPubkeyAction, "timestamp" | "nonce">;
     return this.submitIssuerAction(action);
   }
 

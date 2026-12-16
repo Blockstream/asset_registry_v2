@@ -820,6 +820,15 @@ def test_icon_proposal_waits_for_issuer_rotation(
         "timestamp": iso(NOW),
         "prev_action_hash": proposal["prev_action_hash"],
     }
+    rotation["new_issuer_pubkey_signature"] = sign(
+        {
+            "signing_context": "liquid-asset-registry-key-possession-v1",
+            "asset_id": ASSET_ID,
+            "new_issuer_pubkey": LIMITED_ADMIN_PUBKEY,
+            "prev_action_hash": proposal["prev_action_hash"],
+        },
+        LIMITED_ADMIN_PRIVATE_KEY,
+    )
 
     def rotate(session):
         result = submit_issuer_action(

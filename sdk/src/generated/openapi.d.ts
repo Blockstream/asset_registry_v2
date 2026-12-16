@@ -1375,8 +1375,11 @@ export interface components {
             nonce: string;
             /** New Issuer Pubkey */
             new_issuer_pubkey: string;
-            /** New Issuer Pubkey Signature */
-            new_issuer_pubkey_signature?: string | null;
+            /**
+             * New Issuer Pubkey Signature
+             * @description Proof that the new key is held: a base64 compact Bitcoin Signed Message signature by new_issuer_pubkey over the canonical JSON object with the fields asset_id, new_issuer_pubkey, prev_action_hash (equal to the values in this action, hex in lower case) and signing_context = liquid-asset-registry-key-possession-v1.
+             */
+            new_issuer_pubkey_signature: string;
         };
         /** SetCustomFieldAction */
         SetCustomFieldAction: {
