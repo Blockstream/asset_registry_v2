@@ -96,13 +96,33 @@ const issuerRegistry = new AssetRegistryClient({
 await issuerRegistry.v2.replaceCustom(assetId, { issuer_note: "Series A" });
 await issuerRegistry.v2.setCustomField(assetId, "isin", "US0000000000");
 await issuerRegistry.v2.deleteCustomField(assetId, "isin");
-await issuerRegistry.v2.rotateIssuerKey(assetId, newIssuerPubkey);
+await issuerRegistry.v2.rotateIssuerKey(assetId, newSigner.getPubkey(), newSigner);
 const pngBytes = new Uint8Array(await uploadedFile.arrayBuffer());
 await issuerRegistry.v2.proposeIcon(assetId, pngBytes);
 await issuerRegistry.v2.deregisterAsset(assetId);
 ```
 
 Issuer helpers fetch `prev_action_hash`, fill the nonce and timestamp, sign one canonical body, and reuse that exact body for any safe retry.
+
+### Rotating to a Key Held Elsewhere
+
+Rotation needs a signature from the new key, so an asset cannot be moved to a mistyped key or one nobody holds. When the new key is offline or belongs to another party, its holder signs the possession message separately:
+
+```typescript
+import { V2Client } from "liquid-asset-registry-sdk";
+
+// Current issuer: share the latest action hash with the new key holder.
+const { action_hash: prevActionHash } = await issuerRegistry.v2.getLatestActionHash(assetId);
+
+// New key holder: sign the message. The private key never leaves them.
+const message = V2Client.issuerKeyPossessionJson({ assetId, newPubkey, prevActionHash });
+const signature = await newKeySigner.signData(message);
+
+// Current issuer: submit the rotation.
+await issuerRegistry.v2.rotateIssuerKey(assetId, newPubkey, { signature, prevActionHash });
+```
+
+The signature does not expire by time, but any other accepted issuer action on the asset changes the latest hash and makes it unusable.
 
 ## Admin Actions and Migration
 

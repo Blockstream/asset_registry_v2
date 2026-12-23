@@ -2,6 +2,8 @@ export { AssetRegistryClient, type ClientConfig } from "./AssetRegistryClient.js
 export {
   V2Client,
   type V2RegisterOptions,
+  type IssuerKeyPossession,
+  type IssuerKeyPossessionProof,
   type IconProposalOptions,
   type IconProposalSearchOptions,
 } from "./V2Client.js";

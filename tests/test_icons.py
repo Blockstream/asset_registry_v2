@@ -284,6 +284,24 @@ def test_icon_proposal_checks_signature_before_nonce_conflict(
         assert error.value.error == "invalid_signature"
 
 
+def test_icon_proposal_is_not_retryable_as_issuer_action(
+    session_factory, registered_asset
+) -> None:
+    data = png_bytes()
+    with session_factory() as session:
+        action = proposal_action(session, data)
+        submit_proposal(session, data)
+        with pytest.raises(RegistryError) as error:
+            submit_issuer_action(
+                session,
+                asset_id=ASSET_ID,
+                payload=canonical_json(action).encode(),
+                signature=sign(action, ISSUER_PRIVATE_KEY),
+                now=NOW,
+            )
+        assert error.value.error == "validation_error"
+
+
 @pytest.mark.parametrize("admin", [False, True])
 def test_icon_upload_checks_signature_before_decoding(
     session_factory, registered_asset, admin, without_write_locks
@@ -820,6 +838,15 @@ def test_icon_proposal_waits_for_issuer_rotation(
         "timestamp": iso(NOW),
         "prev_action_hash": proposal["prev_action_hash"],
     }
+    rotation["new_issuer_pubkey_signature"] = sign(
+        {
+            "signing_context": "liquid-asset-registry-key-possession-v1",
+            "asset_id": ASSET_ID,
+            "new_issuer_pubkey": LIMITED_ADMIN_PUBKEY,
+            "prev_action_hash": proposal["prev_action_hash"],
+        },
+        LIMITED_ADMIN_PRIVATE_KEY,
+    )
 
     def rotate(session):
         result = submit_issuer_action(

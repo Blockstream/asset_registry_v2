@@ -135,6 +135,8 @@ def register_v2_asset(
         action_payload = {
             "operation": Operation.REGISTER,
             "asset_id": asset.asset_id,
+            # Unique per registration, so chain hashes never repeat after re-registration.
+            "registration_id": str(asset.asset_uuid),
             "contract": request.contract.model_dump(exclude_none=True),
             "domain_verification_method": method,
             "initial_issuer_pubkey": initial_pubkey,

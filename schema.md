@@ -340,6 +340,7 @@ In one transaction:
 2. Resolve the URL `asset_id` to the target `assets.asset_uuid`.
 3. Verify URL `asset_id` equals action `asset_id`.
 4. Load `assets.current_issuer_pubkey` and verify the signature over canonical action JSON.
+   For `rotate_issuer_pubkey`, also verify `new_issuer_pubkey_signature` with the new key.
 5. Check timestamp freshness against the latest accepted issuer action projection.
 6. Insert into `actions`; on `(asset_uuid, nonce)` conflict, apply idempotency logic.
 7. Apply operation-specific state changes:

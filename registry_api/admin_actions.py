@@ -1,7 +1,6 @@
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-import wallycore as wally
 from pydantic import TypeAdapter, ValidationError
 from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
@@ -25,7 +24,7 @@ from registry_api.signatures import (
     validate_signature_encoding,
     verify_canonical_payload_signature,
 )
-from registry_api.validation import normalize_pubkey
+from registry_api.validation import normalize_curve_pubkey
 
 ADMIN_LIFECYCLE_ACTION_ADAPTER = TypeAdapter(AdminLifecycleAction)
 ADMIN_ASSET_ACTION_ADAPTER = TypeAdapter(SignedAdminAssetAction)
@@ -519,12 +518,10 @@ def _existing_scoped_admin_action(
 
 
 def _validate_admin_pubkey(pubkey: str) -> str:
-    normalized = normalize_pubkey(pubkey)
     try:
-        wally.ec_public_key_verify(bytes.fromhex(normalized))
+        return normalize_curve_pubkey(pubkey)
     except ValueError as exc:
         raise RegistryError(
             ErrorCode.INVALID_PUBKEY,
             "genesis admin public key must be compressed secp256k1",
         ) from exc
-    return normalized

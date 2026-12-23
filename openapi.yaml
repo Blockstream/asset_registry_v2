@@ -1743,8 +1743,8 @@ paths:
                 summary: Rotate issuer public key
                 value:
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
-                  new_issuer_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
-                  new_issuer_pubkey_signature: 3045022100...
+                  new_issuer_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
+                  new_issuer_pubkey_signature: XM39bP8PEYr6zeV5nJ3EEy8DkrgxYS7GZM1vbhEkv7A7ucl2K6xOct1MyJqNETLBGIHJsSrnHKqe8+/lX8xXpA==
                   nonce: 414bf082-50a3-44e5-8a6a-bde12124fa7a
                   operation: rotate_issuer_pubkey
                   prev_action_hash: b4b6f20000000000000000000000000000000000000000000000000000000000
@@ -2215,7 +2215,7 @@ paths:
               addAdmin:
                 summary: Add an admin
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   admin_pubkey: 0382375b3986feb6f33d96f86c4bc5e09f53d7b3e4eb5b90eeca6d487b7eb40a65
                   friendly_name: Alice
                   nonce: 9b2b0b3f-8f2e-4f3d-a979-1f2e8a947f87e
@@ -2228,7 +2228,7 @@ paths:
               updateAdminPermissions:
                 summary: Update admin permissions
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   admin_pubkey: 0382375b3986feb6f33d96f86c4bc5e09f53d7b3e4eb5b90eeca6d487b7eb40a65
                   nonce: 0a6a7177-2f77-40f3-8541-5d44f41933f4
                   operation: update_admin_permissions
@@ -2240,7 +2240,7 @@ paths:
               updateAdminName:
                 summary: Update admin display name
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   admin_pubkey: 0382375b3986feb6f33d96f86c4bc5e09f53d7b3e4eb5b90eeca6d487b7eb40a65
                   friendly_name: Alice Ops
                   nonce: b4ca4e41-f265-474b-892f-ecb9ff5274c3
@@ -2250,7 +2250,7 @@ paths:
               removeAdmin:
                 summary: Remove an admin
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   admin_pubkey: 0382375b3986feb6f33d96f86c4bc5e09f53d7b3e4eb5b90eeca6d487b7eb40a65
                   nonce: d04e56c4-852d-4d0f-87e7-66a476341bc7
                   operation: remove_admin
@@ -2339,7 +2339,7 @@ paths:
               oldestFirst:
                 summary: List the oldest pending icons first
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   operation: list_pending_icon_proposals
                   order: asc
                   page: 1
@@ -2439,7 +2439,7 @@ paths:
                 summary: Upload and immediately assign an asset icon
                 value:
                   action:
-                    actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                    actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                     asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                     icon_hash: 26dee861ebf7b6d298bcb8d7b61bfef865efaca08a371a6ab11dead34efa81ea
                     nonce: 78f4f0d2-ff25-42c2-9f23-782efb8f0f4a
@@ -2539,7 +2539,7 @@ paths:
               markFeatured:
                 summary: Mark an asset as featured
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                   changes:
                     admin_notes: manual review complete
@@ -2655,7 +2655,7 @@ paths:
               forceDelist:
                 summary: Force delist an asset
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                   nonce: 4de0f272-72d8-46ef-96c9-e18f8d340a9a
                   operation: force_delist_asset
@@ -2665,7 +2665,7 @@ paths:
               forceRelist:
                 summary: Force relist an asset
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                   nonce: 7db05da7-e7a1-4e61-b85f-7b75a675ff95
                   operation: force_relist_asset
@@ -2675,7 +2675,7 @@ paths:
               approveIcon:
                 summary: Approve a pending icon proposal
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                   icon_hash: 26dee861ebf7b6d298bcb8d7b61bfef865efaca08a371a6ab11dead34efa81ea
                   nonce: 9e38ad0a-1834-4e58-8403-13bf0282cc4e
@@ -2685,7 +2685,7 @@ paths:
               rejectIcon:
                 summary: Reject a pending icon proposal
                 value:
-                  actor_pubkey: 02abc0000000000000000000000000000000000000000000000000000000000000
+                  actor_pubkey: 0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798
                   asset_id: aa909f1b00000000000000000000000000000000000000000000000000000000
                   icon_hash: 26dee861ebf7b6d298bcb8d7b61bfef865efaca08a371a6ab11dead34efa81ea
                   nonce: 1a45e737-e661-46a0-a1dd-0e18244f5aaa
@@ -4574,10 +4574,11 @@ components:
           pattern: ^(02|03)[0-9a-fA-F]{64}$
           title: New Issuer Pubkey
         new_issuer_pubkey_signature:
-          anyOf:
-          - type: string
-          - type: 'null'
+          type: string
           title: New Issuer Pubkey Signature
+          description: 'Proof that the new key is held: a base64 compact Bitcoin Signed Message signature by new_issuer_pubkey
+            over the canonical JSON object with the fields asset_id, new_issuer_pubkey, prev_action_hash (equal to the values
+            in this action, hex in lower case) and signing_context = liquid-asset-registry-key-possession-v1.'
       additionalProperties: false
       type: object
       required:
@@ -4588,6 +4589,7 @@ components:
       - timestamp
       - nonce
       - new_issuer_pubkey
+      - new_issuer_pubkey_signature
       title: RotateIssuerPubkeyAction
     SetCustomFieldAction:
       properties:

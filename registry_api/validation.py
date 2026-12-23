@@ -1,5 +1,7 @@
 import re
 
+import wallycore as wally
+
 from registry_api.errors import ErrorCode, RegistryError
 
 ASSET_ID_RE = re.compile(r"^[0-9a-f]{64}$")
@@ -46,6 +48,16 @@ def normalize_pubkey(pubkey: str) -> str:
     normalized = pubkey.lower()
     if not PUBKEY_RE.fullmatch(normalized):
         raise ValueError("pubkey must be a compressed secp256k1 public key")
+    return normalized
+
+
+def normalize_curve_pubkey(pubkey: str) -> str:
+    """Validate a submitted key. Stored keys use normalize_pubkey so old rows stay readable."""
+    normalized = normalize_pubkey(pubkey)
+    try:
+        wally.ec_public_key_verify(bytes.fromhex(normalized))
+    except ValueError as exc:
+        raise ValueError("pubkey is not a point on the secp256k1 curve") from exc
     return normalized
 
 

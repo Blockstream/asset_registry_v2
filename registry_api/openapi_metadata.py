@@ -29,7 +29,7 @@ OPENAPI_TAGS = [
 
 ASSET_ID = "aa909f1b" + "0" * 56
 PUBKEY = "0382375b3986feb6f33d96f86c4bc5e09f53d7b3e4eb5b90eeca6d487b7eb40a65"
-ADMIN_PUBKEY = "02abc" + "0" * 61
+ADMIN_PUBKEY = "0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798"
 PREV_ACTION_HASH = "b4b6f2" + "0" * 58
 ICON_HASH = "26dee861ebf7b6d298bcb8d7b61bfef865efaca08a371a6ab11dead34efa81ea"
 
@@ -108,7 +108,10 @@ ISSUER_ACTION_EXAMPLES: dict[str, dict[str, Any]] = {
         "value": {
             "asset_id": ASSET_ID,
             "new_issuer_pubkey": ADMIN_PUBKEY,
-            "new_issuer_pubkey_signature": "3045022100...",
+            "new_issuer_pubkey_signature": (
+                "XM39bP8PEYr6zeV5nJ3EEy8DkrgxYS7GZM1vbhEkv7A7"
+                "ucl2K6xOct1MyJqNETLBGIHJsSrnHKqe8+/lX8xXpA=="
+            ),
             "nonce": "414bf082-50a3-44e5-8a6a-bde12124fa7a",
             "operation": "rotate_issuer_pubkey",
             "prev_action_hash": PREV_ACTION_HASH,
