@@ -88,6 +88,15 @@ def v2_request(
     )
 
 
+@pytest.mark.parametrize("pubkey", ["02" + "0" * 63 + "5", "not-a-key"])
+def test_genesis_bootstrap_rejects_invalid_pubkey(session_factory, pubkey) -> None:
+    with session_factory() as session:
+        with pytest.raises(RegistryError) as exc_info:
+            bootstrap_genesis_admin(session, pubkey)
+
+    assert exc_info.value.error == "invalid_pubkey"
+
+
 def test_genesis_bootstrap_seeds_root_once(session_factory) -> None:
     with session_factory() as session:
         bootstrap_genesis_admin(session, ROOT_PUBKEY)

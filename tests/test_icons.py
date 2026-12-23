@@ -284,6 +284,24 @@ def test_icon_proposal_checks_signature_before_nonce_conflict(
         assert error.value.error == "invalid_signature"
 
 
+def test_icon_proposal_is_not_retryable_as_issuer_action(
+    session_factory, registered_asset
+) -> None:
+    data = png_bytes()
+    with session_factory() as session:
+        action = proposal_action(session, data)
+        submit_proposal(session, data)
+        with pytest.raises(RegistryError) as error:
+            submit_issuer_action(
+                session,
+                asset_id=ASSET_ID,
+                payload=canonical_json(action).encode(),
+                signature=sign(action, ISSUER_PRIVATE_KEY),
+                now=NOW,
+            )
+        assert error.value.error == "validation_error"
+
+
 @pytest.mark.parametrize("admin", [False, True])
 def test_icon_upload_checks_signature_before_decoding(
     session_factory, registered_asset, admin, without_write_locks

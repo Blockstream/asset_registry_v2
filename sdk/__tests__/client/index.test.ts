@@ -213,6 +213,26 @@ describe("AssetRegistryClient", () => {
         prev_action_hash: prevActionHash,
       });
     });
+
+    it("rejects a missing or malformed third argument before any request", async () => {
+      const fetchMock = jest.spyOn(global, "fetch").mockRejectedValue(new Error("unexpected request"));
+      const client = new AssetRegistryClient({ baseUrl: "https://api.example.com", signer: new FakeSigner() });
+      const rotate = client.v2.rotateIssuerKey.bind(client.v2) as (...args: unknown[]) => Promise<unknown>;
+
+      await expect(rotate(assetId, newPubkey)).rejects.toThrow(/requires the new key signer or a possession proof/);
+      await expect(rotate(assetId, newPubkey, { signature: "prepared" })).rejects.toThrow(/prevActionHash/);
+      await expect(rotate(assetId, newPubkey, { signature: "prepared", prevActionHash: "abc" })).rejects.toThrow(
+        /prevActionHash/
+      );
+      await expect(rotate(assetId, newPubkey, { signature: "", prevActionHash })).rejects.toThrow(/signature/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it("rejects a malformed action hash in the possession message", () => {
+      expect(() => V2Client.issuerKeyPossessionJson({ ...possession, prevActionHash: "abc" })).toThrow(
+        /prevActionHash/
+      );
+    });
   });
 
   describe("v2 registration domain proof signatures", () => {

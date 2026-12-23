@@ -11,9 +11,12 @@ from sqlalchemy import create_engine, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import sessionmaker
 
+from registry_api.action_writer import new_action
 from registry_api.canonical_json import canonical_json
+from registry_api.constants import Actor
 from registry_api.errors import RegistryError
 from registry_api.issuer_actions import get_latest_action_hash, submit_issuer_action
+from registry_api.models import Asset
 from registry_api.registration import register_legacy_asset
 from registry_api.schemas import LegacyAssetRequest, RegisterAssetRequest
 from registry_api.signatures import _bitcoin_signed_message_hash
@@ -472,6 +475,60 @@ def test_rotation_rejects_possession_signature_for_another_rotation(
     with session_factory() as session:
         rotation = with_possession_proof(session, rotation_action(NEW_PUBKEY), **changed)
         assert_rotation_rejected(session, rotation, "invalid_signature")
+
+
+def test_rotation_reports_issuer_signature_failure_before_possession(session_factory, registered_asset) -> None:
+    rotation = {**rotation_action(NEW_PUBKEY), "new_issuer_pubkey_signature": sign_payload({}, PRIVATE_KEY)}
+
+    with session_factory() as session:
+        with pytest.raises(RegistryError) as exc_info:
+            submit_signed(session, rotation, private_key=NEW_PRIVATE_KEY)
+
+    assert exc_info.value.message == "issuer action signature verification failed"
+
+
+def test_possession_proof_cannot_be_replayed_after_reregistration(session_factory, registered_asset) -> None:
+    with session_factory() as session:
+        rotation = with_possession_proof(session, rotation_action(NEW_PUBKEY))
+        submit_signed(session, rotation)
+        submit_signed(session, deregister_action("nonce-deregister"), private_key=NEW_PRIVATE_KEY)
+        register_v2_asset(session, v2_request())
+
+        replay = {**rotation, "nonce": "nonce-replay"}
+        assert_rotation_rejected(session, replay, "prev_action_hash_mismatch")
+
+
+def test_rotation_accepted_without_possession_signature_stays_retryable(session_factory, registered_asset) -> None:
+    with session_factory() as session:
+        historical = add_prev_action_hash(session, rotation_action(NEW_PUBKEY))
+        signature = sign_payload(historical)
+        asset = session.query(Asset).filter_by(asset_id=ASSET_ID).one()
+        row = new_action(
+            asset,
+            actor=Actor.ISSUER,
+            operation="rotate_issuer_pubkey",
+            payload={**historical, "new_issuer_pubkey_signature": None},
+            signature=signature,
+            nonce=historical["nonce"],
+            issuer_timestamp=NOW,
+            verified_pubkey=PUBKEY,
+            participates_in_hash_chain=True,
+        )
+        session.add(row)
+        session.commit()
+
+        def submit(action: dict):
+            return submit_issuer_action(
+                session, asset_id=ASSET_ID, payload=payload_for(action), signature=signature, now=NOW
+            )
+
+        retry = submit(historical)
+        assert retry.status == "idempotent_retry"
+        assert retry.audit_entry.audit_id == row.audit_sequence
+
+        with pytest.raises(RegistryError) as exc_info:
+            submit({**historical, "new_issuer_pubkey": PUBKEY})
+        assert exc_info.value.error == "validation_error"
 
 
 def test_rejects_old_path_based_actions(session_factory, registered_asset) -> None:

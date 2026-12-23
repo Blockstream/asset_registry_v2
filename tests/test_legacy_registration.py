@@ -435,6 +435,21 @@ def test_legacy_allows_reregistration_after_deregistration(session_factory) -> N
     assert rows == ["deregistered", "active"]
 
 
+def test_migration_hash_is_unique_per_registration(session_factory) -> None:
+    hashes = []
+    for _ in range(2):
+        with session_factory() as session:
+            register_legacy_asset(session, legacy_request(pubkey=SIGNING_PUBKEY))
+            hashes.append(migrate_legacy_asset_to_v2(session, ASSET_ID).audit_entry.action_hash)
+            session.execute(
+                text("update assets set status = 'deregistered' where asset_id = :asset_id"),
+                {"asset_id": ASSET_ID},
+            )
+            session.commit()
+
+    assert hashes[0] != hashes[1]
+
+
 def test_legacy_reregistered_tickerless_asset_explains_deregistration_limit(
     session_factory,
 ) -> None:

@@ -1,6 +1,6 @@
 {
   "name": "liquid-asset-registry-sdk",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Client SDK for the Liquid Asset Registry v2 API",
   "type": "module",
   "sideEffects": false,
@@ -21,7 +21,8 @@
   },
   "files": [
     "dist",
-    "README.md"
+    "README.md",
+    "CHANGELOG.md"
   ],
   "scripts": {
     "build": "npm run build:types && npm run build:esm && npm run build:cjs && npm run typecheck:package",

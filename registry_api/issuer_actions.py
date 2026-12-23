@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from registry_api.action_writer import active_asset_query, lock_active_asset, new_action
 from registry_api.canonical_json import canonical_json_bytes, require_canonical_json
-from registry_api.constants import Actor
+from registry_api.constants import Actor, Operation
 from registry_api.errors import ErrorCode, RegistryError, clean_pydantic_errors
 from registry_api.models import (
     Action,
@@ -57,6 +57,13 @@ def submit_issuer_action(
     try:
         action = ISSUER_ACTION_ADAPTER.validate_python(parsed)
     except ValidationError as exc:
+        accepted = _accepted_action_for_exact_retry(db, asset_id, parsed, payload, signature)
+        if accepted is not None:
+            return IssuerActionResponse(
+                status="idempotent_retry",
+                audit_entry=_audit_entry(accepted),
+                asset=None,
+            )
         raise RegistryError(
             ErrorCode.VALIDATION_ERROR,
             "issuer action failed validation",
@@ -70,9 +77,6 @@ def submit_issuer_action(
             {"url_asset_id": asset_id, "action_asset_id": action.asset_id},
         )
 
-    if isinstance(action, RotateIssuerPubkeyAction):
-        _verify_new_key_possession(action)
-
     normalized_action = action.model_dump(mode="json")
     asset, existing = authenticate_issuer_write(
         db, action.asset_id, normalized_action, payload, signature
@@ -83,6 +87,9 @@ def submit_issuer_action(
             audit_entry=_audit_entry(existing),
             asset=None,
         )
+
+    if isinstance(action, RotateIssuerPubkeyAction):
+        _verify_new_key_possession(action)
 
     latest_action = _latest_chain_action(db, asset)
     _ensure_prev_action_hash(asset, action.prev_action_hash, latest_action)
@@ -437,6 +444,31 @@ def authenticate_issuer_write(
             status_code=409,
         )
     return asset, existing
+
+
+def _accepted_action_for_exact_retry(
+    db: Session, asset_id: str, parsed: Any, payload: bytes, signature: str
+) -> Action | None:
+    """Find the accepted action that a byte-for-byte retry repeats.
+
+    Actions accepted under earlier validation rules must stay retryable. The stored
+    signature is valid for the payload only if the payload is the accepted one.
+    """
+    nonce = parsed.get("nonce") if isinstance(parsed, dict) else None
+    if not isinstance(nonce, str):
+        return None
+    try:
+        asset = _active_issuer_asset(db, normalize_asset_id(asset_id))
+        existing = _existing_nonce_action(db, asset, nonce)
+        if existing is None or existing.signature != signature or not existing.verified_pubkey:
+            return None
+        # Icon proposals share the nonce space but are accepted by their own endpoint.
+        if existing.operation == Operation.PROPOSE_ICON:
+            return None
+        verify_canonical_payload_signature(existing.verified_pubkey, signature, payload)
+    except (RegistryError, ValueError):
+        return None
+    return existing
 
 
 def _issuer_signing_key(

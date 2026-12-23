@@ -32,8 +32,9 @@ import type {
 } from "../types/responses.js";
 import { canonicalJson } from "../utils/canonicalJson.js";
 import { hashIconBytes, iconBytesToBase64 } from "../utils/icons.js";
+import { ValidationError } from "../errors/ValidationError.js";
 import type { HttpClient } from "../utils/http.js";
-import { validateAssetId, validatePubkey } from "../utils/validation.js";
+import { validateAssetId, validateHexLength, validateNonEmptyString, validatePubkey } from "../utils/validation.js";
 import { BaseClient } from "./BaseClient.js";
 
 const SIGNING_CONTEXT = "liquid-asset-registry-action-v1" as const;
@@ -97,6 +98,7 @@ export class V2Client extends BaseClient {
   static issuerKeyPossessionJson({ assetId, newPubkey, prevActionHash }: IssuerKeyPossession): string {
     validateAssetId(assetId);
     validatePubkey(newPubkey);
+    validateHexLength(prevActionHash, "prevActionHash", 64);
     return canonicalJson({
       signing_context: KEY_POSSESSION_CONTEXT,
       asset_id: assetId.toLowerCase(),
@@ -263,12 +265,19 @@ export class V2Client extends BaseClient {
   ): Promise<IssuerActionResponse> {
     validateAssetId(assetId);
     validatePubkey(newPubkey);
+    if (typeof newKey !== "object" || newKey === null) {
+      throw new ValidationError("rotateIssuerKey requires the new key signer or a possession proof", {
+        field: "newKey",
+      });
+    }
     let proof: IssuerKeyPossessionProof;
     if ("signData" in newKey) {
       const prevActionHash = (await this.getLatestActionHash(assetId)).action_hash;
       const message = V2Client.issuerKeyPossessionJson({ assetId, newPubkey, prevActionHash });
       proof = { signature: await newKey.signData(message), prevActionHash };
     } else {
+      validateNonEmptyString(newKey.signature, "signature");
+      validateHexLength(newKey.prevActionHash, "prevActionHash", 64);
       proof = newKey;
     }
     const action: IssuerActionInput = {
@@ -277,7 +286,7 @@ export class V2Client extends BaseClient {
       operation: "rotate_issuer_pubkey",
       new_issuer_pubkey: newPubkey.toLowerCase(),
       new_issuer_pubkey_signature: proof.signature,
-      prev_action_hash: proof.prevActionHash,
+      prev_action_hash: proof.prevActionHash.toLowerCase(),
     } satisfies Omit<RotateIssuerPubkeyAction, "timestamp" | "nonce">;
     return this.submitIssuerAction(action);
   }

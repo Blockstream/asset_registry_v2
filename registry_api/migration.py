@@ -60,6 +60,7 @@ def migrate_legacy_asset_to_v2(
     action_payload = {
         "operation": Operation.MIGRATE_CONTRACT_METADATA,
         "asset_id": asset.asset_id,
+        "registration_id": str(asset.asset_uuid),
         "from_contract_version": asset.contract_version,
         "to_contract_version": asset.contract_version,
         "previous_initial_issuer_pubkey_source": previous_source,
