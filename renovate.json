@@ -1,0 +1,44 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended"],
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "ignorePaths": [
+    "**/node_modules/**",
+    "**/bower_components/**",
+    "**/vendor/**",
+    "**/__tests__/**",
+    "**/test/**",
+    "**/tests/**",
+    "**/__fixtures__/**"
+  ],
+  "pip_requirements": {
+    "enabled": false
+  },
+  "pep621": {
+    "enabled": false
+  },
+  "poetry": {
+    "enabled": false
+  },
+  "pip-compile": {
+    "managerFilePatterns": ["/(^|/)requirements.*\\.txt$/"],
+    "lockFileMaintenance": {
+      "enabled": true,
+      "minimumReleaseAge": null
+    }
+  },
+  "packageRules": [
+    {
+      "description": "Block major and minor Python Docker image updates to stay aligned with distroless runtime and lockfiles",
+      "matchDatasources": ["docker"],
+      "matchPackageNames": [
+        "python",
+        "library/python",
+        "docker.io/library/python"
+      ],
+      "matchUpdateTypes": ["major", "minor"],
+      "enabled": false
+    }
+  ]
+}

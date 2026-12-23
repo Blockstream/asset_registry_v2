@@ -24,16 +24,22 @@ python3.12 -m venv .venv
 .venv/bin/python -m pip install --no-deps -e .
 ```
 
+Note: `pyproject.toml` sets `[tool.uv.pip] python-platform = "x86_64-manylinux_2_28"`
+so `uv pip compile` resolves lockfiles for the Linux container image (and keeps
+the generated headers compatible with Renovate). Because `[tool.uv.pip]` applies
+to all `uv pip` commands, use `pip install` as shown above on macOS or arm64 —
+or pass `--no-config` if you run `uv pip install` locally, otherwise `uv` will
+pull Linux x86_64 wheels.
+
 `requirements.txt` is the fully pinned, hash-verified production dependency
 lock used by the container build. After changing runtime dependencies in
-`pyproject.toml`, regenerate it and the development lock with:
+`pyproject.toml`, regenerate the development and production locks with:
 
 ```bash
-uv pip compile pyproject.toml --python-platform x86_64-manylinux_2_28 \
-  --generate-hashes --python-version 3.12 --upgrade --output-file requirements.txt
-uv pip compile pyproject.toml --extra dev --constraint requirements.txt \
-  --python-platform x86_64-manylinux_2_28 --generate-hashes --python-version 3.12 \
-  --upgrade --output-file requirements-dev.txt
+uv pip compile pyproject.toml --extra=dev --generate-hashes \
+  --python-version=3.12 --output-file=requirements-dev.txt
+uv pip compile pyproject.toml --constraint=requirements-dev.txt \
+  --generate-hashes --python-version=3.12 --output-file=requirements.txt
 ```
 
 `requirements-dev.txt` includes the production pins plus the development tools,
@@ -44,12 +50,12 @@ with:
 
 ```bash
 uv pip compile sdk/examples/remote-signer/requirements.in \
-  --python-platform x86_64-manylinux_2_28 --generate-hashes --python-version 3.11 \
-  --upgrade --output-file sdk/examples/remote-signer/requirements.txt
+  --generate-hashes --python-version=3.11 \
+  --output-file=sdk/examples/remote-signer/requirements.txt
 uv pip compile sdk/examples/remote-signer/requirements-dev.in \
-  --constraint sdk/examples/remote-signer/requirements.txt \
-  --python-platform x86_64-manylinux_2_28 --generate-hashes --python-version 3.11 \
-  --upgrade --output-file sdk/examples/remote-signer/requirements-dev.txt
+  --constraint=sdk/examples/remote-signer/requirements.txt \
+  --generate-hashes --python-version=3.11 \
+  --output-file=sdk/examples/remote-signer/requirements-dev.txt
 ```
 
 Start PostgreSQL and apply migrations:

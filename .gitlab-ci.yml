@@ -8,6 +8,8 @@
 # migrations and the database-backed tests.
 include:
   - template: Auto-DevOps.gitlab-ci.yml
+    rules:
+      - if: $CI_PIPELINE_SOURCE != "schedule"
 
 test:
   stage: test
@@ -32,6 +34,8 @@ test:
     - alembic upgrade head
     - pytest
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
     - if: '$TEST_DISABLED'
       when: never
     - if: '$CI_COMMIT_TAG || $CI_COMMIT_BRANCH'
@@ -64,6 +68,8 @@ test:
     - crane copy "$SOURCE_IMAGE" "$TARGET_IMAGE"
     - echo "promoted $SOURCE_IMAGE to $TARGET_IMAGE"
   rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+      when: never
     - if: '$CI_COMMIT_BRANCH == "master"'
       when: manual
       # Non-blocking: `when: manual` inside `rules` is blocking by default.
@@ -92,3 +98,20 @@ deploy_prod:
       artifacts: false
   variables:
     CHANNEL: prod
+
+renovate:
+  image: renovate/renovate:45.37-full@sha256:33f4314a9d2bcdb3b9017e2ce6475c51fba927055b4d01e4bbd8630f7e096a57
+  needs: []
+  variables:
+    LOG_LEVEL: info
+    RENOVATE_PLATFORM: gitlab
+    RENOVATE_ENDPOINT: $CI_API_V4_URL
+    RENOVATE_REPOSITORIES: $CI_PROJECT_PATH
+    RENOVATE_AUTODISCOVER: "false"
+    RENOVATE_ONBOARDING: "false"
+    RENOVATE_REQUIRE_CONFIG: optional
+    RENOVATE_GIT_AUTHOR: "Renovate Bot <renovate-bot@blockstream.io>"
+  script:
+    - renovate
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule" && $RUN_RENOVATE == "true"

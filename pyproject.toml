@@ -51,3 +51,6 @@ dev = [
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
+[tool.uv.pip]
+python-platform = "x86_64-manylinux_2_28"
+exclude-newer = "3 days"
