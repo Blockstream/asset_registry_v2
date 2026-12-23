@@ -39,6 +39,33 @@
       ],
       "matchUpdateTypes": ["major", "minor"],
       "enabled": false
+    },
+    {
+      "description": "Pin Dockerfile base images by digest",
+      "matchManagers": ["dockerfile"],
+      "matchDatasources": ["docker"],
+      "pinDigests": true
+    },
+    {
+      "description": "Keep Python 3.13 aligned with distroless python3-debian13; only update digests",
+      "matchManagers": ["dockerfile"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
+    },
+    {
+      "description": "Group Dockerfile base image digest updates into a single MR",
+      "matchManagers": ["dockerfile"],
+      "matchDatasources": ["docker"],
+      "matchUpdateTypes": ["digest", "pinDigest"],
+      "groupName": "Dockerfile base image digests"
+    },
+    {
+      "description": "gcr.io has no release timestamps, so minimumReleaseAge would hold distroless digest updates forever",
+      "matchManagers": ["dockerfile"],
+      "matchPackageNames": ["gcr.io/distroless/**"],
+      "matchUpdateTypes": ["digest", "pinDigest"],
+      "minimumReleaseAge": null
     }
   ]
 }
